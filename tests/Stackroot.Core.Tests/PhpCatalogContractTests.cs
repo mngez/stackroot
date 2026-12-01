@@ -9,6 +9,7 @@ public sealed class PhpCatalogContractTests
 {
     private static readonly string[] ExpectedPhpIds =
     [
+        "php-8.6.0",
         "php-8.5.12",
         "php-8.5.9",
         "php-8.5.8",
@@ -80,6 +81,7 @@ public sealed class PhpCatalogContractTests
         Assert.True(phpPackages.Single(p => p.Id == "php-8.4.22").Deprecated);
         Assert.NotEqual(true, phpPackages.Single(p => p.Id == "php-8.4.27").Deprecated);
         Assert.Contains(phpPackages, p => p.Id == "php-8.5.7" && p.Deprecated == true);
+        Assert.Contains(phpPackages, p => p.Id == "php-8.6.0" && p.Series == "8.6" && p.Deprecated != true);
         Assert.Contains(phpPackages, p => p.Id == "php-8.1.34" && p.Deprecated != true);
     }
 

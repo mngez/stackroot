@@ -589,6 +589,10 @@ public sealed class AdminerManager
                 return new StackrootAdminer();
             }
 
+            if (isset($_GET['file'])) {
+                require __DIR__ . '/adminer.php';
+            }
+
             if ($chosen === null && !isset($_GET['username'])) {
                 header('Content-Type: text/html; charset=utf-8');
                 echo "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Adminer</title></head><body style=\"font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto\">";

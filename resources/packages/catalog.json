@@ -1,7 +1,30 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-18T21:00:00.000Z",
+  "updatedAt": "2026-12-01T15:00:00.000Z",
   "packages": [
+    {
+      "id": "php-8.6.0",
+      "type": "php",
+      "version": "8.6.0",
+      "series": "8.6",
+      "platform": "win-x64",
+      "label": "PHP 8.6.0",
+      "description": "PHP 8.6 NTS x64 - newest; not compatible with phpMyAdmin 5.2",
+      "source": {
+        "type": "bundled",
+        "archive": "php/php-8.6.0-nts-win-x64.zip"
+      },
+      "remote": {
+        "type": "remote",
+        "url": "https://windows.php.net/downloads/releases/php-8.6.0-nts-Win32-vs18-x64.zip",
+        "sha256": "d4783fffe1f4ab072600daff1622a7a2df936957a787a338c59e3dbd4d846d98",
+        "mirrors": [
+          "https://windows.php.net/downloads/releases/archives/php-8.6.0-nts-Win32-vs18-x64.zip"
+        ]
+      },
+      "installDir": "php/8.6.0",
+      "executable": "php.exe"
+    },
     {
       "id": "php-8.5.12",
       "type": "php",
@@ -9,7 +32,7 @@
       "series": "8.5",
       "platform": "win-x64",
       "label": "PHP 8.5.12",
-      "description": "PHP 8.5 NTS x64 - newest; not compatible with phpMyAdmin 5.2",
+      "description": "PHP 8.5 NTS x64 - not compatible with phpMyAdmin 5.2",
       "source": {
         "type": "bundled",
         "archive": "php/php-8.5.12-nts-win-x64.zip"

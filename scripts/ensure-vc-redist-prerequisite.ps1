@@ -9,7 +9,23 @@ $destination = Join-Path $prereqDir $VcRedistInstallerFileName
 
 New-Item -ItemType Directory -Path $prereqDir -Force | Out-Null
 
-if ((Test-Path -LiteralPath $destination) -and (Get-Item -LiteralPath $destination).Length -gt 0) {
+function Test-CachedRedistCurrent {
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path) -or (Get-Item -LiteralPath $Path).Length -le 0) {
+        return $false
+    }
+
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.FileMajorPart -le 0) {
+        return $false
+    }
+
+    $version = [version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+    return $version -ge $MinimumVcRedistVersion
+}
+
+if (Test-CachedRedistCurrent -Path $destination) {
     Write-Host "Visual C++ Redistributable prerequisite already cached: $destination"
     return $destination
 }

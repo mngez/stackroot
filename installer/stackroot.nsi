@@ -233,7 +233,7 @@ Function EnsureVcRedist
   Pop $0
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONSTOP \
-      "Microsoft Visual C++ 2015-2022 Redistributable (x64) is required for PHP on Windows but could not be installed.$\n$\nDownload it from aka.ms/vs/17/release/vc_redist.x64.exe and run setup again."
+      "Microsoft Visual C++ Redistributable (x64) 14.50 or newer is required for PHP on Windows but could not be installed.$\n$\nDownload it from aka.ms/vc14/vc_redist.x64.exe and run setup again."
     Abort
   ${EndIf}
 FunctionEnd

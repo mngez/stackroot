@@ -1,5 +1,5 @@
-# Ensures Microsoft Visual C++ 2015-2022 Redistributable (x64) is installed during setup.
-# Required for PHP on Windows (php.exe, php-cgi.exe) — provides VCRUNTIME140.dll.
+# Ensures the Visual C++ v14 Redistributable (x64) is new enough for PHP on Windows.
+# PHP 8.6 (Visual Studio 2026) needs 14.50 or newer. Older PHP lines use the same DLL.
 
 param(
     [string]$BundledInstallerPath,
@@ -17,13 +17,7 @@ try {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $scriptDir 'vc-redist-prereq.ps1')
 
-function Test-VcRedistX64Installed {
-    $system32 = Join-Path $env:windir 'System32'
-    $dllPath = Join-Path $system32 'vcruntime140.dll'
-    if (Test-Path -LiteralPath $dllPath) {
-        return $true
-    }
-
+function Get-VcRedistX64Version {
     $registryPaths = @(
         'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
@@ -34,13 +28,47 @@ function Test-VcRedistX64Installed {
             continue
         }
 
-        $installed = (Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).Installed
-        if ($installed -eq 1) {
-            return $true
+        $props = Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue
+        if ($null -eq $props -or $props.Installed -ne 1) {
+            continue
+        }
+
+        $raw = [string]$props.Version
+        if ($raw.StartsWith('v') -or $raw.StartsWith('V')) {
+            $raw = $raw.Substring(1)
+        }
+
+        $parsed = $null
+        if (-not [string]::IsNullOrWhiteSpace($raw) -and [version]::TryParse($raw, [ref]$parsed)) {
+            return $parsed
+        }
+
+        if ($null -ne $props.Major -and $null -ne $props.Minor) {
+            $build = 0
+            if ($null -ne $props.Bld) {
+                $build = [int]$props.Bld
+            }
+
+            return [version]::new([int]$props.Major, [int]$props.Minor, $build, 0)
         }
     }
 
-    return $false
+    $dllPath = Join-Path $env:windir 'System32\vcruntime140.dll'
+    if (-not (Test-Path -LiteralPath $dllPath)) {
+        return $null
+    }
+
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($dllPath)
+    if ($info.FileMajorPart -le 0) {
+        return $null
+    }
+
+    return [version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+}
+
+function Test-VcRedistX64Installed {
+    $version = Get-VcRedistX64Version
+    return $null -ne $version -and $version -ge $script:MinimumVcRedistVersion
 }
 
 function Test-BundledInstallerAvailable {
@@ -122,20 +150,26 @@ function Assert-VcRedistReady {
         return
     }
 
-    throw 'Visual C++ Redistributable installation finished but VCRUNTIME140.dll was not detected (required for PHP on Windows).'
+    throw "Visual C++ Redistributable installation finished but version $($script:MinimumVcRedistVersion) or newer was not detected (required for PHP on Windows)."
 }
 
-if (Test-VcRedistX64Installed) {
-    Write-Host 'Visual C++ 2015-2022 Redistributable (x64) is already installed (required for PHP on Windows).'
+$installedVersion = Get-VcRedistX64Version
+if ($null -ne $installedVersion -and $installedVersion -ge $script:MinimumVcRedistVersion) {
+    Write-Host "Visual C++ Redistributable (x64) $installedVersion is already installed (required for PHP on Windows)."
     exit 0
 }
 
 if ($CheckOnly) {
-    Write-Host 'Visual C++ 2015-2022 Redistributable (x64) is not installed. Required to run PHP (php.exe / php-cgi.exe) on Windows.'
+    if ($null -eq $installedVersion) {
+        Write-Host "Visual C++ Redistributable (x64) $($script:MinimumVcRedistVersion) or newer is not installed. Required to run PHP, including PHP 8.6, on Windows."
+    } else {
+        Write-Host "Visual C++ Redistributable (x64) $installedVersion is older than $($script:MinimumVcRedistVersion). PHP 8.6 needs this runtime or newer."
+    }
+
     exit 2
 }
 
-Write-Host 'Installing Visual C++ 2015-2022 Redistributable (x64) for PHP on Windows...'
+Write-Host "Installing Visual C++ Redistributable (x64) $($script:MinimumVcRedistVersion) or newer for PHP on Windows..."
 
 $hasBundledInstaller = Test-BundledInstallerAvailable -InstallerPath $BundledInstallerPath
 if ($hasBundledInstaller) {
@@ -154,7 +188,7 @@ try {
             exit 0
         }
 
-        $onlineError = 'Online installer finished but VCRUNTIME140.dll was not detected on disk.'
+        $onlineError = "Online installer finished but Visual C++ $($script:MinimumVcRedistVersion) or newer was not detected."
         Write-Host $onlineError
     }
 }

@@ -22,6 +22,21 @@ public sealed class AdminerEntryTests
     }
 
     [Fact]
+    public void Entry_script_serves_static_files_before_the_server_picker()
+    {
+        var script = AdminerManager.BuildEntryScript(
+        [
+            new AdminerLoginServer("mysql", "MySQL", "server", "127.0.0.1:3306", "root", ""),
+            new AdminerLoginServer("postgresql", "PostgreSQL", "pgsql", "127.0.0.1:5432", "postgres", "")
+        ]);
+
+        var fileAt = script.IndexOf("isset($_GET['file'])", StringComparison.Ordinal);
+        var pickerAt = script.IndexOf("Choose a database server", StringComparison.Ordinal);
+        Assert.True(fileAt >= 0 && pickerAt > fileAt);
+        Assert.Contains("require __DIR__ . '/adminer.php';", script[fileAt..pickerAt]);
+    }
+
+    [Fact]
     public void Entry_script_explains_a_missing_database_server()
     {
         var script = AdminerManager.BuildEntryScript([]);

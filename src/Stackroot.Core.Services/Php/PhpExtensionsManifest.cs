@@ -209,7 +209,8 @@ public sealed class PhpExtensionsManifestStore
 
         var toolset = series switch
         {
-            "8.4" or "8.5" or "8.6" => "vs17",
+            "8.6" => "vs18",
+            "8.4" or "8.5" => "vs17",
             "7.4" or "7.3" or "7.2" or "7.1" or "7.0" => "vc15",
             _ => "vs16"
         };
