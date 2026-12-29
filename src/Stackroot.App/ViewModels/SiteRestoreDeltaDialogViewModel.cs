@@ -310,9 +310,19 @@ public sealed class SiteRestoreDeltaDialogViewModel : ViewModelBase
         _extractedBytes = extractedBytes;
         _dbRollbackBytes = dbRollbackBytes;
 
+        var duplicateDbNames = delta.Databases
+            .GroupBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var db in delta.Databases)
         {
-            var item = new RollbackDeltaItemViewModel(db.Name, db.Name, db.Action, supportsIncludeToggle: true);
+            var selectionKey = SiteRestoreService.FormatDatabaseSelectionKey(db.Name, db.Engine);
+            var displayLabel = duplicateDbNames.Contains(db.Name) && !string.IsNullOrWhiteSpace(db.Engine)
+                ? $"{db.Name} ({db.Engine})"
+                : db.Name;
+            var item = new RollbackDeltaItemViewModel(selectionKey, displayLabel, db.Action, supportsIncludeToggle: true);
             item.PropertyChanged += (_, _) =>
             {
                 RaisePropertyChanged(nameof(DatabaseSummaryItems));

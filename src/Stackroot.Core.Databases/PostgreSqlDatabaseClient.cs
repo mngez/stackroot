@@ -20,6 +20,7 @@ public static class PostgreSqlDatabaseClient
             installed.InstallPath,
             serviceSettings,
             settings.Databases.Postgresql.Username,
+            settings.Databases.Postgresql.Password,
             $"CREATE DATABASE \"{validatedName}\"",
             $"Failed to create database '{validatedName}' on PostgreSQL");
     }
@@ -37,6 +38,7 @@ public static class PostgreSqlDatabaseClient
             installed.InstallPath,
             serviceSettings,
             settings.Databases.Postgresql.Username,
+            settings.Databases.Postgresql.Password,
             $"DROP DATABASE IF EXISTS \"{validatedName}\"",
             $"Failed to delete database '{validatedName}' from PostgreSQL");
     }
@@ -73,8 +75,11 @@ public static class PostgreSqlDatabaseClient
         process.StartInfo.ArgumentList.Add(backupPath);
 
         process.Start();
-        var error = process.StandardError.ReadToEnd();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(stdoutTask, stderrTask);
+        var error = stderrTask.Result;
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(
@@ -119,6 +124,8 @@ public static class PostgreSqlDatabaseClient
         process.StartInfo.ArgumentList.Add(user);
         process.StartInfo.ArgumentList.Add("-d");
         process.StartInfo.ArgumentList.Add(validatedName);
+        process.StartInfo.ArgumentList.Add("-v");
+        process.StartInfo.ArgumentList.Add("ON_ERROR_STOP=1");
         if (disableForeignKeyChecks)
         {
             // Same session as -f: defer FK/trigger enforcement while the dump loads.
@@ -135,8 +142,11 @@ public static class PostgreSqlDatabaseClient
         }
 
         process.Start();
-        var error = process.StandardError.ReadToEnd();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(stdoutTask, stderrTask);
+        var error = stderrTask.Result;
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(
@@ -150,6 +160,7 @@ public static class PostgreSqlDatabaseClient
         string installPath,
         ServicePortSettings serviceSettings,
         string username,
+        string password,
         string sql,
         string failurePrefix)
     {
@@ -158,7 +169,7 @@ public static class PostgreSqlDatabaseClient
         var host = string.IsNullOrWhiteSpace(serviceSettings.Host) ? "127.0.0.1" : serviceSettings.Host;
         var port = serviceSettings.Port <= 0 ? 5432 : serviceSettings.Port;
 
-        RunPsqlCommand(psqlPath, host, port, username, string.Empty, sql, throwOnError: true, failurePrefix);
+        RunPsqlCommand(psqlPath, host, port, username, password, sql, throwOnError: true, failurePrefix);
     }
 
     private static void RunPsqlCommand(
@@ -188,8 +199,11 @@ public static class PostgreSqlDatabaseClient
         process.StartInfo.ArgumentList.Add(sql);
 
         process.Start();
-        var error = process.StandardError.ReadToEnd();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(stdoutTask, stderrTask);
+        var error = stderrTask.Result;
         if (throwOnError && process.ExitCode != 0)
         {
             throw new InvalidOperationException(

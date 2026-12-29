@@ -42,6 +42,7 @@ public static class SiteBackupHelper
             : StackrootPathResolver.DefaultBackupsRoot(paths.DataRoot);
         var destDir = StackrootPathResolver.SiteBackupsDir(backupsRoot);
 
+        using var operationLease = BackgroundOperationTracker.Enter($"Backup {site.Domain}");
         backupTracker.Begin(site.Id, site.Domain);
         var progressId = activity.Begin("Backup", $"Backing up {site.Domain}…");
 

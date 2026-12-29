@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <Version>0.3.10</Version>
+    <Version>0.3.11</Version>
     <AssemblyName>Stackroot</AssemblyName>
     <Company>mngez</Company>
     <Authors>mngez</Authors>
@@ -24,9 +24,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
     <PackageReference Include="XTerm.NET" Version="1.0.14" />
-  </ItemGroup>
-  <ItemGroup>
-    <Compile Remove="Views\Pages\ShellPages.cs" />
   </ItemGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />

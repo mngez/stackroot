@@ -517,7 +517,7 @@ public sealed class PhpRedisAdminManager
             ""
         };
 
-        File.WriteAllLines(configPath, lines, Encoding.UTF8);
+        File.WriteAllLines(configPath, lines, Utf8NoBom);
     }
 
     private static string EscapePhpString(string value) =>

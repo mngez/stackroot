@@ -102,36 +102,58 @@ public sealed class LogInventoryService
             return;
         }
 
-        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+        IEnumerable<string> entries;
+        try
         {
-            if (Directory.Exists(entry))
-            {
-                WalkLogs(entry, root, output);
-                continue;
-            }
+            entries = Directory.EnumerateFileSystemEntries(directory);
+        }
+        catch
+        {
+            return;
+        }
 
-            if (!File.Exists(entry))
+        foreach (var entry in entries)
+        {
+            try
             {
-                continue;
-            }
+                var attributes = File.GetAttributes(entry);
+                if (attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    continue;
+                }
 
-            var extension = Path.GetExtension(entry);
-            if (!extension.Equals(".log", StringComparison.OrdinalIgnoreCase) &&
-                !extension.Equals(".txt", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
+                if (attributes.HasFlag(FileAttributes.Directory))
+                {
+                    WalkLogs(entry, root, output);
+                    continue;
+                }
 
-            var info = new FileInfo(entry);
-            var relative = Path.GetRelativePath(root, entry).Replace('\\', '/');
-            output.Add(new LogFileEntry
+                var extension = Path.GetExtension(entry);
+                if (!extension.Equals(".log", StringComparison.OrdinalIgnoreCase) &&
+                    !extension.Equals(".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var info = new FileInfo(entry);
+                var relative = Path.GetRelativePath(root, entry).Replace('\\', '/');
+                output.Add(new LogFileEntry
+                {
+                    Path = entry,
+                    RelativePath = relative,
+                    SizeBytes = info.Length,
+                    ModifiedAt = info.LastWriteTimeUtc,
+                    Category = ClassifyLogFile(relative)
+                });
+            }
+            catch (IOException)
             {
-                Path = entry,
-                RelativePath = relative,
-                SizeBytes = info.Length,
-                ModifiedAt = info.LastWriteTimeUtc,
-                Category = ClassifyLogFile(relative)
-            });
+                // Log file may have been rotated/deleted concurrently.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Skip inaccessible entry without aborting the entire inventory scan.
+            }
         }
     }
 }

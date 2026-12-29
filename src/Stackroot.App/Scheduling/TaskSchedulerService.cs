@@ -17,8 +17,10 @@ public sealed class TaskSchedulerService : IDisposable
     private readonly StackrootStartupReadyGate _startupReadyGate;
     private List<ScheduledTaskModel> _tasks = [];
     private readonly HashSet<string> _runningTaskIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _lastTriggeredMinute = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Timers.Timer _timer;
     private readonly object _lock = new();
+    private readonly object _saveLock = new();
     private volatile bool _isStarted;
 
     public event EventHandler? TaskExecuted;
@@ -79,13 +81,24 @@ public sealed class TaskSchedulerService : IDisposable
 
     public void Delete(string id)
     {
-        lock (_lock) _tasks.RemoveAll(t => t.Id == id);
+        lock (_lock)
+        {
+            _tasks.RemoveAll(t => t.Id == id);
+            _lastTriggeredMinute.Remove(id);
+        }
         Save();
     }
 
     public void DeleteBySiteId(string siteId)
     {
-        lock (_lock) _tasks.RemoveAll(t => string.Equals(t.SiteId, siteId, StringComparison.OrdinalIgnoreCase));
+        lock (_lock)
+        {
+            foreach (var removed in _tasks.Where(t => string.Equals(t.SiteId, siteId, StringComparison.OrdinalIgnoreCase)))
+            {
+                _lastTriggeredMinute.Remove(removed.Id);
+            }
+            _tasks.RemoveAll(t => string.Equals(t.SiteId, siteId, StringComparison.OrdinalIgnoreCase));
+        }
         Save();
     }
 
@@ -110,17 +123,34 @@ public sealed class TaskSchedulerService : IDisposable
             return;
         }
 
-        List<ScheduledTaskModel> snapshot;
-        lock (_lock) snapshot = _tasks.Where(t => t.IsEnabled).ToList();
-
         var now = DateTime.Now;
-        foreach (var task in snapshot)
+        var currentMinute = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
+        List<ScheduledTaskModel> dueTasks = [];
+        lock (_lock)
         {
-            var next = CronParser.GetNextRun(task.CronExpression, now.AddMinutes(-1));
-            if (next.HasValue && next.Value <= now)
+            foreach (var task in _tasks)
             {
-                _ = Task.Run(() => ExecuteTask(task.Id));
+                if (!task.IsEnabled || _runningTaskIds.Contains(task.Id))
+                {
+                    continue;
+                }
+
+                if (_lastTriggeredMinute.TryGetValue(task.Id, out var lastMinute) && lastMinute == currentMinute)
+                {
+                    continue;
+                }
+
+                if (CronParser.MatchesDateTime(task.CronExpression, currentMinute))
+                {
+                    _lastTriggeredMinute[task.Id] = currentMinute;
+                    dueTasks.Add(task);
+                }
             }
+        }
+
+        foreach (var task in dueTasks)
+        {
+            _ = Task.Run(() => ExecuteTask(task.Id));
         }
     }
 
@@ -257,6 +287,16 @@ public sealed class TaskSchedulerService : IDisposable
             lock (_lock)
             {
                 _tasks = document?.Tasks?.Select(ToModel).ToList() ?? [];
+                _lastTriggeredMinute.Clear();
+                foreach (var task in _tasks)
+                {
+                    if (!string.IsNullOrWhiteSpace(task.LastRunAt)
+                        && DateTimeOffset.TryParse(task.LastRunAt, out var parsed))
+                    {
+                        var local = parsed.LocalDateTime;
+                        _lastTriggeredMinute[task.Id] = new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute, 0, DateTimeKind.Local);
+                    }
+                }
             }
         }
         catch
@@ -267,34 +307,44 @@ public sealed class TaskSchedulerService : IDisposable
 
     private void Save()
     {
-        try
+        lock (_saveLock)
         {
-            var dir = Path.GetDirectoryName(_storePath);
-            if (dir is not null) Directory.CreateDirectory(dir);
-
-            ScheduledTasksDocument document;
-            lock (_lock)
+            string? tempPath = null;
+            try
             {
-                document = new ScheduledTasksDocument
+                var dir = Path.GetDirectoryName(_storePath);
+                if (dir is not null) Directory.CreateDirectory(dir);
+
+                ScheduledTasksDocument document;
+                lock (_lock)
                 {
-                    SchemaVersion = DataDocumentSchemas.ScheduledTasks,
-                    Tasks = _tasks.Select(ToEntry).ToList()
-                };
-            }
+                    document = new ScheduledTasksDocument
+                    {
+                        SchemaVersion = DataDocumentSchemas.ScheduledTasks,
+                        Tasks = _tasks.Select(ToEntry).ToList()
+                    };
+                }
 
-            var json = System.Text.Json.JsonSerializer.Serialize(document, JsonSerializerConfig.Default);
-            var tempPath = $"{_storePath}.tmp";
-            File.WriteAllText(tempPath, json);
-            if (File.Exists(_storePath))
-            {
-                File.Replace(tempPath, _storePath, null, ignoreMetadataErrors: true);
+                var json = System.Text.Json.JsonSerializer.Serialize(document, JsonSerializerConfig.Default);
+                tempPath = $"{_storePath}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tempPath, json);
+                if (File.Exists(_storePath))
+                {
+                    File.Replace(tempPath, _storePath, null, ignoreMetadataErrors: true);
+                }
+                else
+                {
+                    File.Move(tempPath, _storePath, overwrite: true);
+                }
             }
-            else
+            catch
             {
-                File.Move(tempPath, _storePath);
+                if (tempPath is not null)
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
             }
         }
-        catch { }
     }
 
     private void UpdateTaskExecutionResult(string taskId, string? lastRunAt, string? lastLogPath, string? lastError)
@@ -350,6 +400,7 @@ public sealed class TaskSchedulerService : IDisposable
     public void Dispose()
     {
         _isStarted = false;
+        _timer.Elapsed -= OnTick;
         _timer.Stop();
         _timer.Dispose();
     }

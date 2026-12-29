@@ -41,11 +41,12 @@ public partial class MessageDialog : Window
             noText,
             cancelText);
 
+        var validOwner = owner is { IsLoaded: true, IsVisible: true } ? owner : null;
         var dialog = new MessageDialog
         {
             DataContext = viewModel,
-            Owner = owner,
-            WindowStartupLocation = owner is null
+            Owner = validOwner,
+            WindowStartupLocation = validOwner is null
                 ? WindowStartupLocation.CenterScreen
                 : WindowStartupLocation.CenterOwner
         };

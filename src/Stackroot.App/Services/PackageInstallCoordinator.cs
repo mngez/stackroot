@@ -304,7 +304,7 @@ public sealed class PackageInstallCoordinator
         if (string.IsNullOrWhiteSpace(phpId))
         {
             phpId = _registry.List(PackageType.Php)
-                .OrderByDescending(package => package.Version, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(package => package.Version, SemVerComparer.Instance)
                 .FirstOrDefault()
                 ?.Id;
         }

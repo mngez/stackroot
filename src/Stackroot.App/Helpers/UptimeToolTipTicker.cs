@@ -4,22 +4,34 @@ namespace Stackroot.App.Helpers;
 
 public static class UptimeToolTipTicker
 {
-    private static readonly HashSet<IUptimeTooltipTarget> Active = [];
+    private static readonly List<WeakReference<IUptimeTooltipTarget>> Active = [];
     private static DispatcherTimer? _timer;
 
     public static void Register(IUptimeTooltipTarget target)
     {
-        Active.Add(target);
+        PruneAndRemove(target);
+        Active.Add(new WeakReference<IUptimeTooltipTarget>(target));
         target.RefreshUptimeDisplay();
         EnsureTimer();
     }
 
     public static void Unregister(IUptimeTooltipTarget target)
     {
-        Active.Remove(target);
+        PruneAndRemove(target);
         if (Active.Count == 0)
         {
             StopTimer();
+        }
+    }
+
+    private static void PruneAndRemove(IUptimeTooltipTarget? toRemove = null)
+    {
+        for (var i = Active.Count - 1; i >= 0; i--)
+        {
+            if (!Active[i].TryGetTarget(out var current) || ReferenceEquals(current, toRemove))
+            {
+                Active.RemoveAt(i);
+            }
         }
     }
 
@@ -40,9 +52,21 @@ public static class UptimeToolTipTicker
 
     private static void OnTick(object? sender, EventArgs e)
     {
-        foreach (var target in Active.ToArray())
+        for (var i = Active.Count - 1; i >= 0; i--)
         {
-            target.RefreshUptimeDisplay();
+            if (Active[i].TryGetTarget(out var target))
+            {
+                target.RefreshUptimeDisplay();
+            }
+            else
+            {
+                Active.RemoveAt(i);
+            }
+        }
+
+        if (Active.Count == 0)
+        {
+            StopTimer();
         }
     }
 

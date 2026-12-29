@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Stackroot.Core.Abstractions;
 
 namespace Stackroot.Core.Node;
 
@@ -59,7 +60,7 @@ public sealed class NodeVersionCatalog
 
             _cachedRemoteVersions = versions
                 .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(static v => v, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(static v => v, SemVerComparer.Instance)
                 .ToList();
             _cachedAt = DateTimeOffset.UtcNow;
             return _cachedRemoteVersions;
@@ -81,7 +82,7 @@ public sealed class NodeVersionCatalog
 
         var ordered = merged
             .OrderByDescending(static v => Array.IndexOf(RecommendedVersions, v) >= 0 ? 1 : 0)
-            .ThenByDescending(static v => v, StringComparer.OrdinalIgnoreCase)
+            .ThenByDescending(static v => v, SemVerComparer.Instance)
             .ToList();
 
         if (string.IsNullOrWhiteSpace(filter))

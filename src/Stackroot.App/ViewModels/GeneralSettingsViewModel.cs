@@ -226,10 +226,10 @@ public sealed class GeneralSettingsViewModel : ViewModelBase, IDisposable
         get => _launchAtStartup;
         set
         {
-            if (SetProperty(ref _launchAtStartup, value))
+            if (SetProperty(ref _launchAtStartup, value) && !_suppressAutoSave)
             {
                 Save();
-                ApplyStartupSetting(value);
+                _ = Task.Run(() => ApplyStartupSetting(value));
             }
         }
     }
@@ -607,7 +607,7 @@ public sealed class GeneralSettingsViewModel : ViewModelBase, IDisposable
 
         if (enable)
         {
-            var exePath = Environment.ProcessPath;
+            var exePath = ResolveStartupLauncherExecutable();
             if (exePath is not null)
             {
                 try { CreateShortcut(exePath, shortcutPath); } catch { }
@@ -619,16 +619,47 @@ public sealed class GeneralSettingsViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private static string? ResolveStartupLauncherExecutable()
+    {
+        // In versioned installs (%LOCALAPPDATA%\Programs\Stackroot\app\<ver>\Stackroot.exe),
+        // point the startup shortcut at the root pinned Stackroot.exe so updates don't break it.
+        var processPath = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(processPath))
+        {
+            var versionDir = Path.GetDirectoryName(processPath);
+            var appDir = versionDir is not null ? Path.GetDirectoryName(versionDir) : null;
+            var installRoot = appDir is not null ? Path.GetDirectoryName(appDir) : null;
+            if (!string.IsNullOrWhiteSpace(installRoot)
+                && string.Equals(Path.GetFileName(appDir), "app", StringComparison.OrdinalIgnoreCase))
+            {
+                var pinnedLauncher = Path.Combine(installRoot, "Stackroot.exe");
+                var currentVersionFile = Path.Combine(installRoot, "current.txt");
+                if (File.Exists(pinnedLauncher) && File.Exists(currentVersionFile))
+                {
+                    return pinnedLauncher;
+                }
+            }
+        }
+
+        return processPath;
+    }
+
     private static void CreateShortcut(string targetPath, string shortcutPath)
     {
+        var escapedShortcut = shortcutPath.Replace("'", "''", StringComparison.Ordinal);
+        var escapedTarget = targetPath.Replace("'", "''", StringComparison.Ordinal);
+        var script = $"$WshShell = New-Object -ComObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut('{escapedShortcut}'); $Shortcut.TargetPath = '{escapedTarget}'; $Shortcut.Save()";
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = "powershell.exe",
-            Arguments = $"-NoProfile -Command \"$WshShell = New-Object -ComObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut('{shortcutPath}'); $Shortcut.TargetPath = '{targetPath}'; $Shortcut.Save()\"",
             UseShellExecute = false,
             CreateNoWindow = true
         };
-        System.Diagnostics.Process.Start(psi)?.WaitForExit(3000);
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-Command");
+        psi.ArgumentList.Add(script);
+        using var process = System.Diagnostics.Process.Start(psi);
+        process?.WaitForExit(3000);
     }
 
     public void Dispose()

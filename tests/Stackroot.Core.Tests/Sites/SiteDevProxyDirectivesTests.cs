@@ -29,7 +29,8 @@ public sealed class SiteDevProxyDirectivesTests
 
         var defaults = SiteDevProxyDirectives.BuildDefaults(proxy);
 
-        Assert.Equal(3, defaults.Count);
+        Assert.Equal(4, defaults.Count);
+        Assert.Contains(defaults, entry => entry.Key == "proxy_set_header:Host" && entry.Value == "$host");
         Assert.Contains(defaults, entry => entry.Key == "proxy_set_header:Upgrade");
         Assert.Contains(defaults, entry => entry.Key == "proxy_set_header:Connection");
     }
@@ -53,7 +54,7 @@ public sealed class SiteDevProxyDirectivesTests
         Assert.Equal("https://api.epicgames.dev", merged.First(entry => entry.Key == "proxy_set_header:Origin").Value);
         Assert.Equal("https", merged.First(entry => entry.Key == "proxy_set_header:X-Forwarded-Proto").Value);
         Assert.Contains(merged, entry => entry.Key == "proxy_set_header:Upgrade");
-        Assert.DoesNotContain(merged, entry => entry.Key == "proxy_set_header:Host");
+        Assert.Contains(merged, entry => entry.Key == "proxy_set_header:Host" && entry.Value == "$host");
     }
 
     [Fact]

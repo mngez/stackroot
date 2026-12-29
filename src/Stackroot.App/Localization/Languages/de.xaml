@@ -100,6 +100,7 @@
     <!-- ── Sites ── -->
     <sys:String x:Key="Loc.Sites.Title">Web-Domains</sys:String>
     <sys:String x:Key="Loc.Sites.Subtitle">Lokale Entwicklungsdomänen nach Status gruppiert</sys:String>
+    <sys:String x:Key="Loc.Sites.Loading">Websites werden geladen…</sys:String>
     <sys:String x:Key="Loc.Sites.RestoreFromBackup">Aus Backup wiederherstellen</sys:String>
     <sys:String x:Key="Loc.Sites.AddDomain">Domain hinzufügen</sys:String>
     <sys:String x:Key="Loc.Sites.WwwRoot">WWW-Root</sys:String>
@@ -287,6 +288,7 @@
         <sys:String x:Key="Loc.Php.ImportProfile">Profil importieren</sys:String>
         <sys:String x:Key="Loc.Php.InstallingVersions">PHP-Versionen werden installiert</sys:String>
         <sys:String x:Key="Loc.Php.InstallingHint">Installationen laufen im Hintergrund. Sie können eine weitere Version aus der Liste oben in die Warteschlange stellen.</sys:String>
+        <sys:String x:Key="Loc.Php.OlderVersions">-- ältere Versionen --</sys:String>
     
         <!-- ── Node ── -->
         <sys:String x:Key="Loc.Node.Title">Node</sys:String>

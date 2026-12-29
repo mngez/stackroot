@@ -47,6 +47,8 @@ public sealed class SiteManageViewModel : ViewModelBase, IScheduledTaskRowHost, 
     private readonly StackrootPaths _paths;
     private readonly TaskSchedulerService _taskScheduler;
     private readonly BackgroundAlertService _alertService;
+    private readonly EventHandler _taskExecutedHandler;
+    private readonly EventHandler _processChangedHandler;
     private SiteModel? _site;
     private bool _hasSiteBackups;
     private bool _isCapturing;
@@ -112,7 +114,7 @@ public sealed class SiteManageViewModel : ViewModelBase, IScheduledTaskRowHost, 
         _taskScheduler = taskScheduler;
         _alertService = alertService;
 
-        _taskScheduler.TaskExecuted += (_, _) =>
+        _taskExecutedHandler = (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(SiteId))
             {
@@ -121,13 +123,15 @@ public sealed class SiteManageViewModel : ViewModelBase, IScheduledTaskRowHost, 
 
             System.Windows.Application.Current?.Dispatcher.BeginInvoke(LoadScheduledTasks);
         };
+        _taskScheduler.TaskExecuted += _taskExecutedHandler;
 
         // Auto-refresh processes when any process changes (e.g. auto-start)
-        _processManager.Changed += (_, _) =>
+        _processChangedHandler = (_, _) =>
         {
             if (Site is not null)
                 System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => RefreshProcesses());
         };
+        _processManager.Changed += _processChangedHandler;
 
         SiteProcesses = [];
         QuickActionGroups = [];
@@ -263,6 +267,8 @@ public sealed class SiteManageViewModel : ViewModelBase, IScheduledTaskRowHost, 
         _backupTracker.OperationStarted -= _operationStartedHandler;
         _backupTracker.OperationEnded -= _operationEndedHandler;
         _siteManager.SiteCommandCompleted -= _commandCompletedHandler;
+        _taskScheduler.TaskExecuted -= _taskExecutedHandler;
+        _processManager.Changed -= _processChangedHandler;
     }
 
     public bool HasDevSslPaths => DevSslCertificateManager.TryGetExisting(_paths) is not null;
@@ -2715,15 +2721,16 @@ public sealed class SiteManageViewModel : ViewModelBase, IScheduledTaskRowHost, 
             var dbName = wpConfig is not null ? SanitizeDbName(Site.Domain)
                 : laravelConfig is not null ? SanitizeDbName(Site.Domain) : null;
 
-            // Check if database already exists
+            // Check if database already exists on the selected engine
             if (dbEngine != SqlEngine.Sqlite && !string.IsNullOrWhiteSpace(dbName))
             {
                 var existing = _databaseManager.List()
-                    .FirstOrDefault(db => string.Equals(db.Name, dbName, StringComparison.OrdinalIgnoreCase));
+                    .FirstOrDefault(db => db.Engine == dbEngine
+                                          && string.Equals(db.Name, dbName, StringComparison.OrdinalIgnoreCase));
                 if (existing is not null)
                 {
                     var dialogResult = System.Windows.MessageBox.Show(
-                        $"Database '{dbName}' already exists.\n\nDrop and recreate it?",
+                        $"Database '{dbName}' ({dbEngine}) already exists.\n\nDrop and recreate it?",
                         "Database exists",
                         System.Windows.MessageBoxButton.YesNo,
                         System.Windows.MessageBoxImage.Warning);
@@ -2734,7 +2741,7 @@ public sealed class SiteManageViewModel : ViewModelBase, IScheduledTaskRowHost, 
                         IsInstalling = false;
                         return;
                     }
-                    _databaseManager.Delete(existing.Name, dropFromServer: true);
+                    _databaseManager.Delete(existing.Name, dropFromServer: true, engine: existing.Engine);
                 }
             }
 

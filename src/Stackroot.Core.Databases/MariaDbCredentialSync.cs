@@ -688,11 +688,27 @@ public static class MariaDbCredentialSync
                 using (var backup = File.OpenRead(backupPath))
                 using (var reader = new StreamReader(backup, Utf8NoBom, detectEncodingFromByteOrderMarks: true))
                 {
+                    var skippingGtidStatement = false;
                     string? line;
                     while ((line = reader.ReadLine()) is not null)
                     {
-                        if (line.Contains("GTID_PURGED", StringComparison.OrdinalIgnoreCase))
+                        if (skippingGtidStatement)
                         {
+                            if (line.TrimEnd().EndsWith(';'))
+                            {
+                                skippingGtidStatement = false;
+                            }
+                            continue;
+                        }
+
+                        var trimmedLine = line.TrimStart();
+                        if (trimmedLine.StartsWith("SET @@GLOBAL.GTID_PURGED", StringComparison.OrdinalIgnoreCase)
+                            || trimmedLine.StartsWith("SET @@SESSION.SQL_LOG_BIN", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!line.TrimEnd().EndsWith(';'))
+                            {
+                                skippingGtidStatement = true;
+                            }
                             continue;
                         }
 
@@ -792,11 +808,11 @@ public static class MariaDbCredentialSync
         if (SupportsServerPublicKeyFlag(dumpClient))
         {
             process.StartInfo.ArgumentList.Add("--get-server-public-key");
+            process.StartInfo.ArgumentList.Add("--set-gtid-purged=OFF");
         }
 
         process.StartInfo.ArgumentList.Add("--single-transaction");
         process.StartInfo.ArgumentList.Add("--add-drop-table");
-        process.StartInfo.ArgumentList.Add("--set-gtid-purged=OFF");
         process.StartInfo.ArgumentList.Add("--quick");
         process.StartInfo.ArgumentList.Add("--routines");
         process.StartInfo.ArgumentList.Add("--triggers");
@@ -813,14 +829,18 @@ public static class MariaDbCredentialSync
                 return false;
             }
 
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(120_000))
             {
                 TryKill(process);
                 error = "mysqldump timed out.";
                 return false;
             }
+
+            Task.WaitAll(stdoutTask, stderrTask);
+            var stdout = stdoutTask.Result;
+            var stderr = stderrTask.Result;
 
             if (process.ExitCode == 0 && File.Exists(backupPath) && new FileInfo(backupPath).Length > 0)
             {

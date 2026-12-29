@@ -45,8 +45,11 @@ public static class MongoDatabaseClient
         process.StartInfo.ArgumentList.Add($"db.getSiblingDB('{validatedName}').dropDatabase()");
 
         process.Start();
-        var error = process.StandardError.ReadToEnd();
+        var dropStdout = process.StandardOutput.ReadToEndAsync();
+        var dropStderr = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(dropStdout, dropStderr);
+        var error = dropStderr.Result;
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(
@@ -87,8 +90,11 @@ public static class MongoDatabaseClient
         process.StartInfo.ArgumentList.Add("--archive=" + backupPath);
 
         process.Start();
-        var error = process.StandardError.ReadToEnd();
+        var dumpStdout = process.StandardOutput.ReadToEndAsync();
+        var dumpStderr = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(dumpStdout, dumpStderr);
+        var error = dumpStderr.Result;
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(
@@ -126,8 +132,11 @@ public static class MongoDatabaseClient
         process.StartInfo.ArgumentList.Add($"{validatedName}.*");
 
         process.Start();
-        var error = process.StandardError.ReadToEnd();
+        var restoreStdout = process.StandardOutput.ReadToEndAsync();
+        var restoreStderr = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(restoreStdout, restoreStderr);
+        var error = restoreStderr.Result;
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(

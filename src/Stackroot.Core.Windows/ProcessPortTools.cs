@@ -86,6 +86,7 @@ public static class ProcessPortTools
 
         if (port is not > 0)
         {
+            PortLookupCache.Clear();
             return;
         }
 
@@ -190,7 +191,10 @@ public static class ProcessPortTools
             return string.Empty;
         }
 
-        if (!process.WaitForExit(800))
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+
+        if (!process.WaitForExit(1500))
         {
             try
             {
@@ -202,13 +206,12 @@ public static class ProcessPortTools
                 // Best effort.
             }
 
-            DrainProcessStreams(process);
+            try { Task.WaitAll([stdoutTask, stderrTask], 200); } catch { }
             return string.Empty;
         }
 
-        var output = process.StandardOutput.ReadToEnd();
-        DrainProcessStreams(process);
-        return output;
+        Task.WaitAll([stdoutTask, stderrTask], 500);
+        return stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
     }
 
     public static void KillMatchingListenersOnPort(int port, string executablePath)

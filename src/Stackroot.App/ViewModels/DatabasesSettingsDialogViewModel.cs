@@ -85,7 +85,8 @@ public sealed class DatabasesSettingsDialogViewModel : ViewModelBase
 
     private void Save()
     {
-        _settingsStore.UpdateDatabases(new DatabaseSettings
+        var current = _settingsStore.Load().Databases;
+        _settingsStore.UpdateDatabases(current with
         {
             Mysql = new DatabaseCredentials
             {

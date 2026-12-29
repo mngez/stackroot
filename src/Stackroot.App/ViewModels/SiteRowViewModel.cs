@@ -126,7 +126,7 @@ public sealed class SiteRowViewModel : ViewModelBase
         get => _site.PhpVersionId ?? "no-php";
         set
         {
-            if (_isUpdatingPhp || _isBackingUp || string.Equals(value, SelectedPhpVersionId, StringComparison.Ordinal))
+            if (_isUpdatingPhp || _isBackingUp || string.IsNullOrWhiteSpace(value) || string.Equals(value, SelectedPhpVersionId, StringComparison.Ordinal))
             {
                 return;
             }
@@ -140,7 +140,7 @@ public sealed class SiteRowViewModel : ViewModelBase
         get => _site.NodeVersionId ?? "none";
         set
         {
-            if (_isUpdatingPhp || _isBackingUp) return;
+            if (_isUpdatingPhp || _isBackingUp || string.IsNullOrWhiteSpace(value)) return;
             if (string.Equals(value, SelectedNodeVersionId, StringComparison.Ordinal)) return;
 
             _site = _siteManager.Update(_site.Id, new UpdateSiteInput { NodeVersionId = value == "none" ? null : value });
@@ -176,6 +176,7 @@ public sealed class SiteRowViewModel : ViewModelBase
             RaisePropertyChanged(nameof(RequiresNode));
             RaisePropertyChanged(nameof(ShowDatabaseButton));
             RaisePropertyChanged(nameof(SelectedPhpVersionId));
+            RaisePropertyChanged(nameof(SelectedNodeVersionId));
             OpenHttpsCommand.RaiseCanExecuteChanged();
         }
         finally

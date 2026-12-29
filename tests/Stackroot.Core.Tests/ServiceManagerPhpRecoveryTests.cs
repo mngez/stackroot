@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Stackroot.Core.Abstractions;
 using Stackroot.Core.Catalog;
 using Stackroot.Core.Services;
@@ -26,6 +28,7 @@ public sealed class ServiceManagerPhpRecoveryTests
             var settingsStore = new SettingsStore(dataRoot);
             var settings = SettingsDefaults.CreateDefaultSettings();
             settings.Php.ActiveVersionId = VersionId;
+            settings.Php.FpmPort = GetUnusedLocalPort();
             settingsStore.Save(settings);
 
             var registry = new InstallRegistryStore(dataRoot);
@@ -71,6 +74,7 @@ public sealed class ServiceManagerPhpRecoveryTests
             var settingsStore = new SettingsStore(dataRoot);
             var settings = SettingsDefaults.CreateDefaultSettings();
             settings.Php.ActiveVersionId = VersionId;
+            settings.Php.FpmPort = GetUnusedLocalPort();
             settingsStore.Save(settings);
 
             var registry = new InstallRegistryStore(dataRoot);
@@ -99,6 +103,13 @@ public sealed class ServiceManagerPhpRecoveryTests
 
     private static string CreateTempDirectory()
         => Path.Combine(Path.GetTempPath(), "stackroot-tests", Guid.NewGuid().ToString("N"));
+
+    private static int GetUnusedLocalPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
 
     private static StackrootPaths EnsurePaths(string dataRoot)
     {

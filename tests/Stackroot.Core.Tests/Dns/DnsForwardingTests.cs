@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Stackroot.Core.Tests.Dns;
 
+[Collection(LiveDnsServerTestCollection.Name)]
 public sealed class DnsForwardingTests
 {
     [Fact]
@@ -160,7 +161,7 @@ public sealed class DnsForwardingTests
         const int totalQueries = 200;
 
         await using var upstream = new FakeUpstream(ttl: 60);
-        await using var server = new TestDnsServer(FindFreeLoopbackPort());
+        await using var server = new TestDnsServer(0);
         server.UpstreamProviderOverride = () => [upstream.EndPoint];
         server.Configure(LocalDnsServerOptions.Create(["."], ["site.test", "*.site.test"]));
         await server.StartAsync();
@@ -210,15 +211,6 @@ public sealed class DnsForwardingTests
         {
             root.Delete(recursive: true);
         }
-    }
-
-    private static int FindFreeLoopbackPort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     internal static byte[] BuildAQuery(string hostName, ushort id)

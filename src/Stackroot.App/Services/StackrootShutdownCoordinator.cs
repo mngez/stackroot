@@ -35,7 +35,8 @@ public sealed class StackrootShutdownCoordinator
     private readonly ShellViewModel _shellViewModel;
     private readonly RuntimeStateService _runtimeStateService;
     private readonly RuntimeMetricsService _runtimeMetricsService;
-    private int _shutdownCompleted;
+    private readonly object _shutdownSync = new();
+    private Task? _shutdownTask;
 
     public StackrootShutdownCoordinator(
         ServiceManager serviceManager,
@@ -64,15 +65,23 @@ public sealed class StackrootShutdownCoordinator
     /// Defaults to 3 minutes for an explicit user-initiated quit. Pass a short bound when reacting
     /// to an OS session-ending event, where there is no time to spare and no one to see a prompt.
     /// </param>
-    public async Task ShutdownAsync(
+    public Task ShutdownAsync(
         TimeSpan timeout,
         CancellationToken cancellationToken = default,
         TimeSpan? maxBackgroundOperationWait = null)
     {
-        if (Interlocked.Exchange(ref _shutdownCompleted, 1) == 1)
+        lock (_shutdownSync)
         {
-            return;
+            _shutdownTask ??= ShutdownCoreAsync(timeout, cancellationToken, maxBackgroundOperationWait);
+            return _shutdownTask;
         }
+    }
+
+    private async Task ShutdownCoreAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        TimeSpan? maxBackgroundOperationWait)
+    {
 
         BackgroundOperationTracker.RequestShutdown();
         ApplicationShutdownState.ShutdownRequested = true;

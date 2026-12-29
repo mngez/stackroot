@@ -100,6 +100,7 @@
     <!-- ── Sites ── -->
     <sys:String x:Key="Loc.Sites.Title">Web 域名</sys:String>
     <sys:String x:Key="Loc.Sites.Subtitle">按状态分组的本地开发域名</sys:String>
+    <sys:String x:Key="Loc.Sites.Loading">正在加载站点…</sys:String>
     <sys:String x:Key="Loc.Sites.RestoreFromBackup">从备份中恢复</sys:String>
     <sys:String x:Key="Loc.Sites.AddDomain">添加域名</sys:String>
     <sys:String x:Key="Loc.Sites.WwwRoot">WWW 根目录</sys:String>
@@ -287,6 +288,7 @@
     <sys:String x:Key="Loc.Php.ImportProfile">导入配置文件</sys:String>
     <sys:String x:Key="Loc.Php.InstallingVersions">正在安装 PHP 版本</sys:String>
     <sys:String x:Key="Loc.Php.InstallingHint">安装在后台进行。您可以从上方列表中将其他版本加入队列。</sys:String>
+    <sys:String x:Key="Loc.Php.OlderVersions">-- 旧版本 --</sys:String>
 
     <!-- ── Node ── -->
     <sys:String x:Key="Loc.Node.Title">Node</sys:String>

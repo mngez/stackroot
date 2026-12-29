@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Text;
 using System.Windows;
 
 using System.Windows.Input;
@@ -100,7 +101,11 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
     private readonly SitesLoadState _sitesLoadState;
 
     private bool _isRebuildingNginx;
+    private bool _isInitialLoading = true;
     private int _reloadVersion;
+    private string? _lastSnapshotFingerprint;
+    private DateTimeOffset _lastNodeVersionsSyncAt = DateTimeOffset.MinValue;
+    private int _nodeSyncInFlight;
     private EventHandler<CriticalOperationEventArgs>? _operationStartedHandler;
     private EventHandler<CriticalOperationEventArgs>? _operationEndedHandler;
 
@@ -192,9 +197,7 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
         _siteStore = siteStore;
         _sitesLoadState = sitesLoadState;
 
-        ShowCorruptedSitesBanner = sitesLoadState.ShowCorruptedSitesBanner;
-        CorruptedSitesBannerText = sitesLoadState.CorruptedSitesBannerText;
-        ShowRestoreSitesBackupButton = sitesLoadState.ShowRestoreBackupButton;
+        SyncCorruptedSitesBannerState();
         RestoreSitesFromBackupCommand = new RelayCommand(_ => _ = RestoreSitesFromBackupAsync(), _ => ShowRestoreSitesBackupButton);
 
 
@@ -214,7 +217,7 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
 
         OpenHostsCommand = new RelayCommand(_ => OpenHostsFile());
 
-        RefreshCommand = new RelayCommand(_ => Reload());
+        RefreshCommand = new RelayCommand(_ => Reload(force: true));
 
         RebuildNginxCommand = new RelayCommand(_ => _ = RebuildNginxAsync(), _ => !IsRebuildingNginx);
 
@@ -245,11 +248,34 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
 
 
 
-        LoadPhpVersions();
-        LoadNodeVersions();
+        SyncPhpVersions();
+        NodeVersions.Add(new NodeVersionOptionViewModel("none", "None"));
+        _ = SyncNodeVersionsAsync(force: true);
 
-        Reload();
+        Reload(force: true);
 
+    }
+
+    public void SyncOnPageVisible()
+    {
+        SyncCorruptedSitesBannerState();
+        SyncPhpVersions();
+        _ = SyncNodeVersionsAsync(force: false);
+
+        if (IsInitialLoading)
+        {
+            return;
+        }
+
+        _ = ReloadAsync(force: false);
+    }
+
+    private void SyncCorruptedSitesBannerState()
+    {
+        ShowCorruptedSitesBanner = _sitesLoadState.ShowCorruptedSitesBanner;
+        CorruptedSitesBannerText = _sitesLoadState.CorruptedSitesBannerText;
+        ShowRestoreSitesBackupButton = _sitesLoadState.ShowRestoreBackupButton;
+        RestoreSitesFromBackupCommand?.RaiseCanExecuteChanged();
     }
 
     public void Dispose()
@@ -405,7 +431,19 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
 
     public bool HasSites => Groups.Sum(group => group.Sites.Count) > 0;
 
-    public bool ShowEmptyState => !HasSites;
+    public bool IsInitialLoading
+    {
+        get => _isInitialLoading;
+        private set
+        {
+            if (SetProperty(ref _isInitialLoading, value))
+            {
+                RaisePropertyChanged(nameof(ShowEmptyState));
+            }
+        }
+    }
+
+    public bool ShowEmptyState => !IsInitialLoading && !HasSites;
 
     public bool IsRebuildingNginx
     {
@@ -421,14 +459,20 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
 
 
 
-    public void Reload()
+    public void Reload() => Reload(force: true);
 
+    public void Reload(bool force)
     {
+        if (force)
+        {
+            SyncCorruptedSitesBannerState();
+            SyncPhpVersions();
+            _ = SyncNodeVersionsAsync(force: true);
+        }
 
-        _ = ReloadAsync();
+        _ = ReloadAsync(force);
 
         RefreshShellNav();
-
     }
 
     private void RefreshShellNav()
@@ -441,12 +485,13 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
         catch { /* non-critical */ }
     }
 
-    private async Task ReloadAsync()
+    private async Task ReloadAsync(bool force)
     {
         var version = Interlocked.Increment(ref _reloadVersion);
+        var previousFingerprint = force ? null : Volatile.Read(ref _lastSnapshotFingerprint);
         try
         {
-            var snapshot = await Task.Run(BuildReloadSnapshot).ConfigureAwait(false);
+            var snapshot = await Task.Run(() => BuildReloadSnapshot(previousFingerprint, force)).ConfigureAwait(false);
             if (version != Volatile.Read(ref _reloadVersion))
             {
                 return;
@@ -456,24 +501,87 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
-            await RunOnUiAsync(() => ErrorMessage = ex.Message).ConfigureAwait(false);
+            await RunOnUiAsync(() =>
+            {
+                IsInitialLoading = false;
+                ErrorMessage = ex.Message;
+            }).ConfigureAwait(false);
         }
     }
 
-    private SitesReloadSnapshot BuildReloadSnapshot()
+    private SitesReloadSnapshot BuildReloadSnapshot(string? previousFingerprint, bool force)
     {
         var settings = _settingsStore.Load();
+        var wwwPath = SitePaths.EffectiveWwwPath(settings.General.WwwPath);
+        var language = settings.General.Language ?? "en";
         var dashboard = _siteManager.GetDashboard();
+        var fingerprint = ComputeSnapshotFingerprint(wwwPath, language, dashboard.Featured, dashboard.Active, dashboard.Disabled);
+
+        if (!force && previousFingerprint is not null && string.Equals(fingerprint, previousFingerprint, StringComparison.Ordinal))
+        {
+            return SitesReloadSnapshot.Unchanged(fingerprint);
+        }
 
         return new SitesReloadSnapshot(
-            SitePaths.EffectiveWwwPath(settings.General.WwwPath),
-            BuildRows(dashboard.Featured),
-            BuildRows(dashboard.Active),
-            BuildRows(dashboard.Disabled));
+            IsUnchanged: false,
+            Fingerprint: fingerprint,
+            WwwPath: wwwPath,
+            Featured: BuildRows(dashboard.Featured),
+            Active: BuildRows(dashboard.Active),
+            Disabled: BuildRows(dashboard.Disabled));
+    }
+
+    private string ComputeSnapshotFingerprint(
+        string wwwPath,
+        string language,
+        IReadOnlyList<Site> featured,
+        IReadOnlyList<Site> active,
+        IReadOnlyList<Site> disabled)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append(wwwPath).Append('|').Append(language).Append('\n');
+        AppendSitesFingerprint(sb, "F", featured);
+        AppendSitesFingerprint(sb, "A", active);
+        AppendSitesFingerprint(sb, "D", disabled);
+        return sb.ToString();
+    }
+
+    private void AppendSitesFingerprint(StringBuilder sb, string bucket, IReadOnlyList<Site> sites)
+    {
+        sb.Append(bucket).Append(':').Append(sites.Count).Append('\n');
+        foreach (var site in sites.OrderBy(s => s.Domain, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append(site.Id).Append('|')
+              .Append(site.Domain).Append('|')
+              .Append(site.Name).Append('|')
+              .Append(site.Template).Append('|')
+              .Append(site.Path).Append('|')
+              .Append(site.DocumentRoot).Append('|')
+              .Append(site.PhpVersionId).Append('|')
+              .Append(site.NodeVersionId).Append('|')
+              .Append(site.Enabled).Append('|')
+              .Append(site.Featured).Append('|')
+              .Append(site.ForceHttps).Append('|')
+              .Append(site.UpdatedAt).Append('|')
+              .Append(_backupTracker.IsActiveAny(site.Id));
+            if (site.DomainAliases is { Count: > 0 })
+            {
+                sb.Append('|').Append(string.Join(',', site.DomainAliases));
+            }
+
+            sb.Append('\n');
+        }
     }
 
     private void ApplyReloadSnapshot(SitesReloadSnapshot snapshot)
     {
+        if (snapshot.IsUnchanged)
+        {
+            IsInitialLoading = false;
+            return;
+        }
+
+        Volatile.Write(ref _lastSnapshotFingerprint, snapshot.Fingerprint);
         WwwPath = snapshot.WwwPath;
         Groups.Clear();
 
@@ -492,6 +600,7 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
             Groups.Add(new SiteGroupViewModel("Disabled", "Not served by nginx", snapshot.Disabled));
         }
 
+        IsInitialLoading = false;
         RaisePropertyChanged(nameof(HasSites));
         RaisePropertyChanged(nameof(ShowEmptyState));
     }
@@ -505,7 +614,7 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
             return Task.CompletedTask;
         }
 
-        return dispatcher.InvokeAsync(action, DispatcherPriority.Background).Task;
+        return dispatcher.InvokeAsync(action, DispatcherPriority.Normal).Task;
     }
 
 
@@ -1128,41 +1237,147 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
 
     }
 
-    private void LoadPhpVersions()
+    private void SyncPhpVersions()
     {
-        PhpVersions.Clear();
-
-        PhpVersions.Add(new PhpVersionOptionViewModel("no-php", "no-php"));
-
-
-
+        var desired = new List<(string Id, string Label)> { ("no-php", "no-php") };
         foreach (var entry in InstalledPhpPackages.List(_catalogStore, _registryStore))
         {
-            PhpVersions.Add(new PhpVersionOptionViewModel(entry.Id, entry.Label));
+            desired.Add((entry.Id, entry.Label));
         }
 
+        if (PhpVersions.Count == desired.Count
+            && PhpVersions.Select(x => (x.Id, x.Label)).SequenceEqual(desired))
+        {
+            return;
+        }
+
+        for (var i = PhpVersions.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Any(d => string.Equals(d.Id, PhpVersions[i].Id, StringComparison.Ordinal)))
+            {
+                PhpVersions.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var (id, label) = desired[i];
+            var existingIndex = -1;
+            for (var j = i; j < PhpVersions.Count; j++)
+            {
+                if (string.Equals(PhpVersions[j].Id, id, StringComparison.Ordinal))
+                {
+                    existingIndex = j;
+                    break;
+                }
+            }
+
+            if (existingIndex == i)
+            {
+                if (!string.Equals(PhpVersions[i].Label, label, StringComparison.Ordinal))
+                {
+                    PhpVersions[i] = new PhpVersionOptionViewModel(id, label);
+                }
+            }
+            else if (existingIndex > i)
+            {
+                PhpVersions.Move(existingIndex, i);
+                if (!string.Equals(PhpVersions[i].Label, label, StringComparison.Ordinal))
+                {
+                    PhpVersions[i] = new PhpVersionOptionViewModel(id, label);
+                }
+            }
+            else
+            {
+                PhpVersions.Insert(i, new PhpVersionOptionViewModel(id, label));
+            }
+        }
     }
 
-    private void LoadNodeVersions()
+    private async Task SyncNodeVersionsAsync(bool force)
     {
-        NodeVersions.Clear();
-        NodeVersions.Add(new NodeVersionOptionViewModel("none", "None"));
-
-        // Load async to avoid UI deadlock
-        _ = Task.Run(async () =>
+        var now = DateTimeOffset.UtcNow;
+        if (!force && now - _lastNodeVersionsSyncAt < TimeSpan.FromSeconds(30))
         {
-            try
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _nodeSyncInFlight, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var nodeManager = _services.GetRequiredService<NodeManager>();
+            var versions = await Task.Run(() => nodeManager.ListInstalledVersionsAsync()).ConfigureAwait(false);
+            _lastNodeVersionsSyncAt = DateTimeOffset.UtcNow;
+
+            var desired = new List<(string Id, string Label)> { ("none", "None") };
+            foreach (var v in versions)
             {
-                var nodeManager = _services.GetRequiredService<NodeManager>();
-                var versions = await nodeManager.ListInstalledVersionsAsync();
-                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                {
-                    foreach (var v in versions)
-                        NodeVersions.Add(new NodeVersionOptionViewModel(v, $"Node.js {v}"));
-                });
+                desired.Add((v, $"Node.js {v}"));
             }
-            catch { /* Node not installed yet */ }
-        });
+
+            await RunOnUiAsync(() =>
+            {
+                if (NodeVersions.Count == desired.Count
+                    && NodeVersions.Select(x => (x.Id, x.Label)).SequenceEqual(desired))
+                {
+                    return;
+                }
+
+                for (var i = NodeVersions.Count - 1; i >= 0; i--)
+                {
+                    if (!desired.Any(d => string.Equals(d.Id, NodeVersions[i].Id, StringComparison.Ordinal)))
+                    {
+                        NodeVersions.RemoveAt(i);
+                    }
+                }
+
+                for (var i = 0; i < desired.Count; i++)
+                {
+                    var (id, label) = desired[i];
+                    var existingIndex = -1;
+                    for (var j = i; j < NodeVersions.Count; j++)
+                    {
+                        if (string.Equals(NodeVersions[j].Id, id, StringComparison.Ordinal))
+                        {
+                            existingIndex = j;
+                            break;
+                        }
+                    }
+
+                    if (existingIndex == i)
+                    {
+                        if (!string.Equals(NodeVersions[i].Label, label, StringComparison.Ordinal))
+                        {
+                            NodeVersions[i] = new NodeVersionOptionViewModel(id, label);
+                        }
+                    }
+                    else if (existingIndex > i)
+                    {
+                        NodeVersions.Move(existingIndex, i);
+                        if (!string.Equals(NodeVersions[i].Label, label, StringComparison.Ordinal))
+                        {
+                            NodeVersions[i] = new NodeVersionOptionViewModel(id, label);
+                        }
+                    }
+                    else
+                    {
+                        NodeVersions.Insert(i, new NodeVersionOptionViewModel(id, label));
+                    }
+                }
+            }).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Node not installed yet
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _nodeSyncInFlight, 0);
+        }
     }
 
     private void OpenHostsFile()
@@ -1203,8 +1418,14 @@ public sealed class SitesViewModel : ViewModelBase, IDisposable
 public sealed record TemplateOptionViewModel(string Id, string Label);
 
 internal sealed record SitesReloadSnapshot(
+    bool IsUnchanged,
+    string Fingerprint,
     string WwwPath,
     List<SiteRowViewModel> Featured,
     List<SiteRowViewModel> Active,
-    List<SiteRowViewModel> Disabled);
+    List<SiteRowViewModel> Disabled)
+{
+    public static SitesReloadSnapshot Unchanged(string fingerprint) =>
+        new(true, fingerprint, string.Empty, [], [], []);
+}
 

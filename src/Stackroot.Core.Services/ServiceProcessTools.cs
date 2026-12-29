@@ -22,7 +22,7 @@ internal static class ServiceProcessTools
             FileName = fileName,
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
-            RedirectStandardOutput = !string.IsNullOrWhiteSpace(stderrLogPath),
+            RedirectStandardOutput = false,
             RedirectStandardError = !string.IsNullOrWhiteSpace(stderrLogPath),
             CreateNoWindow = true
         };
@@ -53,18 +53,18 @@ internal static class ServiceProcessTools
         try
         {
             jobManager.AssignProcess(process.Id);
+            ServiceProcessPriority.Apply(process);
+
+            if (!string.IsNullOrWhiteSpace(stderrLogPath))
+            {
+                StderrSinks[process.Id] = new StderrLogSink(process, stderrLogPath);
+            }
         }
         catch
         {
             ProcessKiller.TryKill(process.Id);
+            try { process.Dispose(); } catch { }
             throw;
-        }
-
-        ServiceProcessPriority.Apply(process);
-
-        if (!string.IsNullOrWhiteSpace(stderrLogPath))
-        {
-            StderrSinks[process.Id] = new StderrLogSink(process, stderrLogPath);
         }
 
         return process;
@@ -149,13 +149,15 @@ internal static class ServiceProcessTools
     {
         private readonly StreamWriter _writer;
         private readonly Process _process;
-        private int _disposed;
+        private readonly object _writeLock = new();
+        private bool _disposed;
 
         public StderrLogSink(Process process, string logPath)
         {
             _process = process;
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-            _writer = new StreamWriter(logPath, append: true, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+            var stream = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
             {
                 AutoFlush = true
             };
@@ -169,34 +171,54 @@ internal static class ServiceProcessTools
 
         private void OnErrorData(object? sender, DataReceivedEventArgs e)
         {
-            if (!string.IsNullOrEmpty(e.Data))
+            if (string.IsNullOrEmpty(e.Data))
             {
-                _writer.WriteLine(e.Data);
+                return;
+            }
+
+            lock (_writeLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                try { _writer.WriteLine(e.Data); } catch { }
             }
         }
 
         private void OnExited(object? sender, EventArgs e)
         {
             var code = SafeExitCode(_process);
-            _writer.WriteLine($"[{DateTimeOffset.UtcNow:u}] --- exited code={code} ---");
+            lock (_writeLock)
+            {
+                if (!_disposed)
+                {
+                    try { _writer.WriteLine($"[{DateTimeOffset.UtcNow:u}] --- exited code={code} ---"); } catch { }
+                }
+            }
             Dispose();
             StderrSinks.TryRemove(_process.Id, out _);
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            lock (_writeLock)
             {
-                return;
-            }
+                if (_disposed)
+                {
+                    return;
+                }
 
-            try
-            {
-                _writer.Dispose();
-            }
-            catch
-            {
-                // Best effort only.
+                _disposed = true;
+                try
+                {
+                    _writer.Dispose();
+                }
+                catch
+                {
+                    // Best effort only.
+                }
             }
         }
 

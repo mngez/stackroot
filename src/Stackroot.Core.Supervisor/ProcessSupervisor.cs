@@ -302,111 +302,146 @@ public sealed class ProcessSupervisor : IDisposable
     {
         process.Exited += async (_, _) =>
         {
-            ManagedProcess? current;
-            lock (_sync)
-            {
-                _running.TryGetValue(key, out current);
-            }
-
-            if (current is null)
-            {
-                process.Dispose();
-                return;
-            }
-
-            AppendLog(key, $"[exit] code {process.ExitCode}");
-            if (current.Stopping)
-            {
-                lock (_sync)
-                {
-                    _running.Remove(key);
-                }
-
-                process.Dispose();
-                return;
-            }
-
-            if (!current.Target.Supervised)
-            {
-                current.Status = process.ExitCode == 0 ? ProcessStatus.Stopped : ProcessStatus.Error;
-                current.Message = process.ExitCode == 0 ? null : $"Exited with code {process.ExitCode}";
-                lock (_sync)
-                {
-                    _running.Remove(key);
-                }
-
-                process.Dispose();
-                return;
-            }
-
-            var nextAttempt = current.RestartAttempt + 1;
-            var delayMs = ComputeRestartDelayMs(current.Target, current.RestartAttempt);
-            var restartCancellation = new CancellationTokenSource();
-            bool stopping;
-            lock (_sync)
-            {
-                stopping = current.Stopping;
-                if (!stopping)
-                {
-                    current.RestartCancellation = restartCancellation;
-                    current.Status = ProcessStatus.Restarting;
-                    current.Message = $"Restarting in {delayMs / 1000}s...";
-                }
-            }
-
-            // Dispose outside the lock — Process.Dispose() can hang on zombie
-            // processes and must never be called while holding _sync.
-            if (stopping)
-            {
-                restartCancellation.Dispose();
-                process.Dispose();
-                return;
-            }
-
-            AppendLog(key, $"[supervisor] restarting in {delayMs}ms");
-            process.Dispose();
-
             try
             {
-                await Task.Delay(delayMs, restartCancellation.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                restartCancellation.Dispose();
-                return;
-            }
+                var exitCode = SafeGetExitCode(process);
+                ManagedProcess? current;
+                lock (_sync)
+                {
+                    if (!_running.TryGetValue(key, out current) || !ReferenceEquals(current.Process, process))
+                    {
+                        current = null;
+                    }
+                }
 
-            lock (_sync)
-            {
-                if (!_running.TryGetValue(key, out var latest) || latest.Stopping || latest.RestartCancellation != restartCancellation)
+                if (current is null)
+                {
+                    try { process.Dispose(); } catch { }
+                    return;
+                }
+
+                AppendLog(key, $"[exit] code {exitCode}");
+                if (current.Stopping || ApplicationShutdownState.ShutdownRequested || ApplicationShutdownState.IsShuttingDown)
+                {
+                    lock (_sync)
+                    {
+                        if (_running.TryGetValue(key, out var existing) && ReferenceEquals(existing, current))
+                        {
+                            _running.Remove(key);
+                        }
+                    }
+
+                    try { process.Dispose(); } catch { }
+                    return;
+                }
+
+                if (!current.Target.Supervised)
+                {
+                    current.Status = exitCode == 0 ? ProcessStatus.Stopped : ProcessStatus.Error;
+                    current.Message = exitCode == 0 ? null : $"Exited with code {exitCode}";
+                    lock (_sync)
+                    {
+                        if (_running.TryGetValue(key, out var existing) && ReferenceEquals(existing, current))
+                        {
+                            _running.Remove(key);
+                        }
+                    }
+
+                    try { process.Dispose(); } catch { }
+                    return;
+                }
+
+                var nextAttempt = current.RestartAttempt + 1;
+                var delayMs = ComputeRestartDelayMs(current.Target, current.RestartAttempt);
+                var restartCancellation = new CancellationTokenSource();
+                var restartToken = restartCancellation.Token;
+                bool stopping;
+                lock (_sync)
+                {
+                    stopping = current.Stopping || ApplicationShutdownState.ShutdownRequested || ApplicationShutdownState.IsShuttingDown;
+                    if (!stopping)
+                    {
+                        current.RestartCancellation = restartCancellation;
+                        current.Status = ProcessStatus.Restarting;
+                        current.Message = $"Restarting in {delayMs / 1000}s...";
+                    }
+                }
+
+                // Dispose outside the lock — Process.Dispose() can hang on zombie
+                // processes and must never be called while holding _sync.
+                if (stopping)
+                {
+                    restartCancellation.Dispose();
+                    try { process.Dispose(); } catch { }
+                    return;
+                }
+
+                AppendLog(key, $"[supervisor] restarting in {delayMs}ms");
+                try { process.Dispose(); } catch { }
+
+                try
+                {
+                    await Task.Delay(delayMs, restartToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
                 {
                     restartCancellation.Dispose();
                     return;
                 }
 
-                latest.RestartCancellation = null;
-            }
-
-            restartCancellation.Dispose();
-
-            try
-            {
-                var target = _resolveTarget?.Invoke(current.Target.Scope) ?? current.Target;
-                StartInternal(target, nextAttempt);
-            }
-            catch (Exception ex)
-            {
-                AppendLog(key, $"[supervisor] restart failed: {ex.Message}");
                 lock (_sync)
                 {
-                    if (_running.TryGetValue(key, out var latest))
+                    if (!_running.TryGetValue(key, out var latest)
+                        || latest.Stopping
+                        || ApplicationShutdownState.ShutdownRequested
+                        || ApplicationShutdownState.IsShuttingDown
+                        || latest.RestartCancellation != restartCancellation)
                     {
-                        latest.Status = ProcessStatus.Error;
-                        latest.Message = ex.Message;
+                        restartCancellation.Dispose();
+                        return;
+                    }
+
+                    latest.RestartCancellation = null;
+                }
+
+                restartCancellation.Dispose();
+
+                try
+                {
+                    var target = _resolveTarget?.Invoke(current.Target.Scope) ?? current.Target;
+                    StartInternal(target, nextAttempt);
+                }
+                catch (Exception ex)
+                {
+                    AppendLog(key, $"[supervisor] restart failed: {ex.Message}");
+                    lock (_sync)
+                    {
+                        if (_running.TryGetValue(key, out var latest) && ReferenceEquals(latest, current))
+                        {
+                            latest.Status = ProcessStatus.Error;
+                            latest.Message = ex.Message;
+                        }
                     }
                 }
             }
+            catch (Exception ex)
+            {
+                try { AppendLog(key, $"[supervisor] exit handler error: {ex.Message}"); } catch { }
+                try { process.Dispose(); } catch { }
+            }
         };
+    }
+
+    private static int SafeGetExitCode(Process process)
+    {
+        try
+        {
+            return process.ExitCode;
+        }
+        catch
+        {
+            return -1;
+        }
     }
 
     private static void ForceStopManagedProcess(ManagedProcess managed)
@@ -453,8 +488,14 @@ public sealed class ProcessSupervisor : IDisposable
         }
 
         managed.RestartCancellation = null;
-        restartCancellation.Cancel();
-        restartCancellation.Dispose();
+        try
+        {
+            restartCancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Continuation already completed and disposed the CTS.
+        }
     }
 
     private void AppendRestartSectionIfConfigChanged(string key, ProcessRunTarget target, string commandLine, int restartAttempt)

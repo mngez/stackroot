@@ -100,6 +100,7 @@
         <!-- ── Sites ── -->
         <sys:String x:Key="Loc.Sites.Title">Веб-домены</sys:String>
         <sys:String x:Key="Loc.Sites.Subtitle">Локальные домены разработки, сгруппированные по статусу</sys:String>
+        <sys:String x:Key="Loc.Sites.Loading">Загрузка сайтов…</sys:String>
         <sys:String x:Key="Loc.Sites.RestoreFromBackup">Восстановить из бэкапа</sys:String>
         <sys:String x:Key="Loc.Sites.AddDomain">Добавить домен</sys:String>
         <sys:String x:Key="Loc.Sites.WwwRoot">Корневая папка WWW</sys:String>
@@ -287,6 +288,7 @@
     <sys:String x:Key="Loc.Php.ImportProfile">Импорт профиля</sys:String>
     <sys:String x:Key="Loc.Php.InstallingVersions">Установка версий PHP</sys:String>
     <sys:String x:Key="Loc.Php.InstallingHint">Установка выполняется в фоновом режиме. Вы можете добавить другую версию в очередь из списка выше.</sys:String>
+    <sys:String x:Key="Loc.Php.OlderVersions">-- старые версии --</sys:String>
 
     <!-- ── Node ── -->
     <sys:String x:Key="Loc.Node.Title">Node</sys:String>

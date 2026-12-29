@@ -9,6 +9,7 @@ public partial class ScheduledTasksPage : System.Windows.Controls.UserControl
     {
         DataContext = viewModel;
         InitializeComponent();
+        Unloaded += (_, _) => viewModel.Dispose();
     }
 
     private void OnTaskLogClick(object sender, MouseButtonEventArgs e)

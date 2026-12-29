@@ -59,7 +59,7 @@
 !endif
 
 !ifndef LAUNCHER_PROTOCOL_VERSION
-  !define LAUNCHER_PROTOCOL_VERSION "2"
+  !define LAUNCHER_PROTOCOL_VERSION "9"
 !endif
 
 !if /FileExists "${STAGE_DIR}\launcher.version"
@@ -112,7 +112,7 @@ Function ${PREFIX}IsStackrootRunning
   IntCmp $2 0 ${PREFIX}not_running
   StrCpy $3 $1 1
   StrCmp $3 "I" ${PREFIX}not_running
-  StrCpy $3 $1 12
+  StrCpy $3 $1 13
   StrCmp $3 "${PRODUCT_EXE}" ${PREFIX}running ${PREFIX}not_running
   ${PREFIX}running:
     Push 1
@@ -286,13 +286,13 @@ Function ShouldInstallPinnedLauncher
     IfErrors replace_launcher
     FileRead $0 $1
     FileClose $0
-    ; Trim CR/LF from launcher.version (single-line protocol id).
+    ; Trim LF then CR from launcher.version (single-line protocol id).
     StrCpy $2 $1 1 -1
-    StrCmp $2 "$\r" 0 trim_lf
+    StrCmp $2 "$\n" 0 trim_cr
       StrCpy $1 $1 -1
-    trim_lf:
+    trim_cr:
     StrCpy $2 $1 1 -1
-    StrCmp $2 "$\n" 0 compare_protocol
+    StrCmp $2 "$\r" 0 compare_protocol
       StrCpy $1 $1 -1
     compare_protocol:
     StrCmp $1 "${LAUNCHER_PROTOCOL_VERSION}" keep_launcher replace_launcher
@@ -311,6 +311,7 @@ FunctionEnd
 Section "Install" SecInstall
   SectionIn RO
   Call EnsureStackrootClosed
+  Call StopDnsHelperForUpgrade
   Call EnsureDotNetDesktopRuntime
   Call EnsureVcRedist
   Call CleanupLegacyInstallRoot
@@ -342,7 +343,6 @@ Section "Install" SecInstall
   SetOutPath "$INSTDIR\app\${PRODUCT_VERSION}"
   File /r "${APP_PAYLOAD_DIR}\*"
 
-  Call StopDnsHelperForUpgrade
   DetailPrint "Installing DNS helper (stable path)..."
   SetOutPath "$INSTDIR\dns-helper"
   File /r "${STAGE_DIR}\dns-helper\*"
@@ -385,12 +385,30 @@ Section "Uninstall"
   File "${INSTALLER_DIR}\Remove-StackrootBinFromPath.ps1"
   Call un.GetSetupPowerShell
   nsExec::ExecToLog '"$R8" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\Remove-StackrootBinFromPath.ps1"'
+  Pop $0
+
+  DetailPrint "Cleaning up Stackroot DNS service and NRPT rules if present..."
+  SetOutPath "$PLUGINSDIR"
+  File "${INSTALLER_DIR}\Uninstall-StackrootSystemState.ps1"
+  Call un.GetSetupPowerShell
+  uninst_dns_cleanup_retry:
+  nsExec::ExecToLog '"$R8" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\Uninstall-StackrootSystemState.ps1"'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+      "Administrator permission is required to remove the Stackroot DNS Helper service and .test DNS routing rules.$\n$\nClick Retry and approve the prompt, or click Cancel to continue uninstalling without removing system DNS state." \
+      /SD IDCANCEL IDRETRY uninst_dns_cleanup_retry
+    DetailPrint "Warning: Stackroot DNS service / NRPT cleanup skipped or incomplete (exit code $0)."
+  ${EndIf}
+
+  SetOutPath "$PLUGINSDIR"
+  File "${INSTALLER_DIR}\Cleanup-LegacyInstallRoot.ps1"
+  nsExec::ExecToLog '"$R8" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\Cleanup-LegacyInstallRoot.ps1" -InstallDir "$INSTDIR"'
+  Pop $0
 
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$INSTDIR\current.txt"
   Delete "$INSTDIR\launcher.version"
-  Call un.StopDnsHelperForUpgrade
-  nsExec::ExecToLog 'sc delete StackrootDnsHelper'
   RMDir /r "$INSTDIR\dns-helper"
   Delete "$INSTDIR\Stackroot.Launcher.dll"
   Delete "$INSTDIR\Stackroot.Launcher.deps.json"
@@ -400,7 +418,8 @@ Section "Uninstall"
   Delete "$INSTDIR\Stackroot.runtimeconfig.json"
   RMDir /r "$INSTDIR\app"
   Delete "$INSTDIR\${PRODUCT_EXE}"
-  RMDir /r "$INSTDIR"
+  SetOutPath "$TEMP"
+  RMDir "$INSTDIR"
 
   DeleteRegKey HKCU "${PRODUCT_UNINST_KEY}"
   DeleteRegKey HKCU "${PRODUCT_DIR_REGKEY}"

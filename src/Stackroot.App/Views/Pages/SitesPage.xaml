@@ -203,6 +203,29 @@
                 BorderBrush="{StaticResource StackrootBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="10"
+                Visibility="{Binding IsInitialLoading, Converter={StaticResource BoolToVis}}">
+            <StackPanel HorizontalAlignment="Center">
+                <TextBlock FontSize="16"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Center"
+                           Text="{DynamicResource Loc.Sites.Loading}" />
+                <ProgressBar Margin="0,14,0,0"
+                             Width="220"
+                             Height="4"
+                             IsIndeterminate="True"
+                             Foreground="{StaticResource StackrootAccentBrush}"
+                             Background="#223047"
+                             BorderThickness="0" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="4"
+                Margin="0,16,0,0"
+                Padding="32"
+                Background="{StaticResource StackrootCardBrush}"
+                BorderBrush="{StaticResource StackrootBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
                 Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVis}}">
             <StackPanel HorizontalAlignment="Center">
                 <TextBlock FontSize="18"

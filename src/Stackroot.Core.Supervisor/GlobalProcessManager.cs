@@ -192,8 +192,22 @@ public sealed class GlobalProcessManager
 
     public IReadOnlyList<ProcessInfo> StopAll(string? siteId = null)
     {
-        NotifyUserStopAllRequested();
-        _supervisor.StopAll();
+        if (string.IsNullOrWhiteSpace(siteId))
+        {
+            NotifyUserStopAllRequested();
+            _supervisor.StopAll();
+        }
+        else
+        {
+            foreach (var process in _store.List())
+            {
+                if (string.Equals(process.SiteId, siteId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _supervisor.Stop(CreateScope(process.Id));
+                }
+            }
+        }
+
         var results = new List<ProcessInfo>();
         foreach (var process in _store.List())
         {

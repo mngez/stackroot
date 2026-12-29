@@ -7,6 +7,7 @@ public static class LiveUptimeToolTipBehavior
 {
     private static readonly ToolTipEventHandler OpeningHandler = OnToolTipOpening;
     private static readonly ToolTipEventHandler ClosingHandler = OnToolTipClosing;
+    private static readonly RoutedEventHandler UnloadedHandler = OnElementUnloaded;
 
     public static readonly DependencyProperty IsEnabledProperty =
         DependencyProperty.RegisterAttached(
@@ -32,11 +33,13 @@ public static class LiveUptimeToolTipBehavior
         {
             element.AddHandler(ToolTipService.ToolTipOpeningEvent, OpeningHandler);
             element.AddHandler(ToolTipService.ToolTipClosingEvent, ClosingHandler);
+            element.Unloaded += UnloadedHandler;
             return;
         }
 
         element.RemoveHandler(ToolTipService.ToolTipOpeningEvent, OpeningHandler);
         element.RemoveHandler(ToolTipService.ToolTipClosingEvent, ClosingHandler);
+        element.Unloaded -= UnloadedHandler;
     }
 
     private static void OnToolTipOpening(object sender, ToolTipEventArgs e)
@@ -60,6 +63,14 @@ public static class LiveUptimeToolTipBehavior
         }
 
         if (element.DataContext is IUptimeTooltipTarget target)
+        {
+            UptimeToolTipTicker.Unregister(target);
+        }
+    }
+
+    private static void OnElementUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: IUptimeTooltipTarget target })
         {
             UptimeToolTipTicker.Unregister(target);
         }

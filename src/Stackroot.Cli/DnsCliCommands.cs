@@ -110,24 +110,42 @@ internal static class DnsCliCommands
             return args.Length == 0 ? 1 : 0;
         }
 
-        var host = args[0];
+        string? host = null;
         var server = IPAddress.Loopback;
         var port = TestDnsServer.ListenPort;
 
-        for (var i = 1; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] is "--port" or "-p" && i + 1 < args.Length && int.TryParse(args[++i], out var parsed) && parsed > 0)
+            if (args[i] is "--port" or "-p")
             {
+                if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out var parsed) || parsed is < 1 or > 65535)
+                {
+                    Console.Error.WriteLine("Invalid --port value (expected 1..65535).");
+                    return 1;
+                }
+
                 port = parsed;
+                i++;
             }
-            else if (args[i] is "--server" or "-s" && i + 1 < args.Length && IPAddress.TryParse(args[++i], out var address))
+            else if (args[i] is "--server" or "-s")
             {
+                if (i + 1 >= args.Length || !IPAddress.TryParse(args[i + 1], out var address))
+                {
+                    Console.Error.WriteLine("Invalid --server IP address.");
+                    return 1;
+                }
+
                 server = address;
+                i++;
             }
             else if (args[i] is "--help" or "-h")
             {
                 PrintProbeHelp();
                 return 0;
+            }
+            else if (!args[i].StartsWith('-') && host is null)
+            {
+                host = args[i];
             }
             else
             {
@@ -137,17 +155,49 @@ internal static class DnsCliCommands
             }
         }
 
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            PrintProbeHelp();
+            return 1;
+        }
+
+        var queryId = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        byte[] queryPacket;
+        try
+        {
+            queryPacket = BuildAQuery(host, queryId);
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine($"FAIL {host} — {ex.Message}");
+            return 1;
+        }
+
         using var client = new UdpClient();
         client.Connect(server, port);
-        await client.SendAsync(BuildAQuery(host)).ConfigureAwait(false);
+        await client.SendAsync(queryPacket).ConfigureAwait(false);
 
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var result = await client.ReceiveAsync(timeout.Token).ConfigureAwait(false);
-            var answerCount = result.Buffer.Length >= 8
-                ? BinaryPrimitives.ReadUInt16BigEndian(result.Buffer.AsSpan(6))
-                : 0;
+            if (result.Buffer.Length < 12)
+            {
+                Console.Error.WriteLine($"FAIL {host} via {server}:{port} — truncated DNS header ({result.Buffer.Length} bytes)");
+                return 1;
+            }
+
+            var responseId = BinaryPrimitives.ReadUInt16BigEndian(result.Buffer.AsSpan(0));
+            var flags = BinaryPrimitives.ReadUInt16BigEndian(result.Buffer.AsSpan(2));
+            var rcode = flags & 0x000F;
+            var answerCount = BinaryPrimitives.ReadUInt16BigEndian(result.Buffer.AsSpan(6));
+            if (responseId != queryId || rcode != 0 || answerCount == 0)
+            {
+                Console.Error.WriteLine(
+                    $"FAIL {host} via {server}:{port} — RCODE={rcode}, {answerCount} answer(s)");
+                return 1;
+            }
+
             Console.WriteLine($"OK  {host} via {server}:{port} — {result.Buffer.Length} bytes, {answerCount} answer(s)");
             return 0;
         }
@@ -208,24 +258,44 @@ internal static class DnsCliCommands
         }
     }
 
-    private static byte[] BuildAQuery(string hostName)
+    private static byte[] BuildAQuery(string hostName, ushort queryId)
     {
-        var labels = hostName.Trim().TrimEnd('.').Split('.');
-        var packet = new byte[512];
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4), 1);
+        var trimmed = hostName.Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length > 253)
+        {
+            throw new ArgumentException("Hostname must be between 1 and 253 characters.");
+        }
+
+        var labels = trimmed.Split('.');
+        var qnameBytesCount = 1;
+        foreach (var label in labels)
+        {
+            var byteCount = Encoding.ASCII.GetByteCount(label);
+            if (byteCount is < 1 or > 63)
+            {
+                throw new ArgumentException($"Invalid DNS label '{label}' (expected 1..63 bytes).");
+            }
+
+            qnameBytesCount += 1 + byteCount;
+        }
+
+        var packet = new byte[12 + qnameBytesCount + 4];
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(0), queryId);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), 0x0100); // RD = 1
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4), 1);      // QDCOUNT = 1
         var offset = 12;
         foreach (var label in labels)
         {
-            packet[offset++] = (byte)label.Length;
-            Encoding.ASCII.GetBytes(label).CopyTo(packet.AsSpan(offset));
-            offset += label.Length;
+            var labelBytes = Encoding.ASCII.GetBytes(label);
+            packet[offset++] = (byte)labelBytes.Length;
+            labelBytes.CopyTo(packet.AsSpan(offset));
+            offset += labelBytes.Length;
         }
 
         packet[offset++] = 0;
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(offset), 1);
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(offset + 2), 1);
-        offset += 4;
-        return packet[..offset];
+        return packet;
     }
 
     private static int RunCleanup()

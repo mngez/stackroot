@@ -61,7 +61,7 @@ public sealed class SiteBackupService
                     foreach (var db in linkedDbs)
                     {
                         progress?.Report($"Exporting database: {db.Name}…");
-                        var exportedPath = _databaseManager.Backup(db.Name, dbDir);
+                        var exportedPath = _databaseManager.Backup(db.Name, dbDir, db.Engine);
                         dbFiles.Add((db.Name, db.Engine.ToString().ToLowerInvariant(), Path.GetFileName(exportedPath)));
                     }
                 }).ConfigureAwait(false);

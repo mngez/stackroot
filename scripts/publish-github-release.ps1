@@ -47,6 +47,14 @@ if (-not (Test-Path $SetupPath)) {
     throw "Installer not found: $SetupPath (run ./scripts/pack-release.ps1 first)"
 }
 
+$ChecksumsName = "SHA256SUMS.txt"
+$ChecksumsPath = Join-Path $ReleaseDir $ChecksumsName
+if (-not (Test-Path $ChecksumsPath)) {
+    $SetupHash = (Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($ChecksumsPath, "$SetupHash  $SetupName`n", $Utf8NoBom)
+}
+
 if (-not $env:GH_TOKEN) {
     . (Join-Path $PSScriptRoot "load-dotenv.ps1") -RepoRoot $Root
 }
@@ -82,9 +90,9 @@ if ($ghAuthenticated) {
     $ErrorActionPreference = $prevErrorAction
 
     if ($releaseExists) {
-        gh release upload $Tag $SetupPath --repo $Repo --clobber
+        gh release upload $Tag $SetupPath $ChecksumsPath --repo $Repo --clobber
     } else {
-        gh release create $Tag $SetupPath --repo $Repo --title $Title --notes $Notes
+        gh release create $Tag $SetupPath $ChecksumsPath --repo $Repo --title $Title --notes $Notes
     }
 
     if ($LASTEXITCODE -ne 0) { throw "gh release failed ($LASTEXITCODE)" }
@@ -118,4 +126,6 @@ $UploadHeaders = @{
 }
 $UploadUri = "https://uploads.github.com/repos/$Repo/releases/$($Release.id)/assets?name=$SetupName"
 Invoke-RestMethod -Method Post -Uri $UploadUri -Headers $UploadHeaders -InFile $SetupPath | Out-Null
+$ChecksumsUploadUri = "https://uploads.github.com/repos/$Repo/releases/$($Release.id)/assets?name=$ChecksumsName"
+Invoke-RestMethod -Method Post -Uri $ChecksumsUploadUri -Headers $UploadHeaders -InFile $ChecksumsPath | Out-Null
 Write-Host "Published: https://github.com/$Repo/releases/tag/$Tag"

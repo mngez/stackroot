@@ -48,8 +48,14 @@ public static class PhpCgiRuntime
     {
         public required string VersionId { get; init; }
         public int AnchorPort { get; set; }
+        public object WorkersSync { get; } = new();
         public List<Worker> Workers { get; } = [];
         public PoolContext? Context { get; set; }
+        public int ConsecutiveCrashCount { get; set; }
+        public DateTimeOffset LastCrashAt { get; set; }
+        public bool CooldownRetryPending { get; set; }
+        public int CooldownCycleCount { get; set; }
+        public CancellationTokenSource CooldownCts { get; set; } = new();
     }
 
     private static readonly ConcurrentDictionary<string, Pool> Managed = new(StringComparer.OrdinalIgnoreCase);
@@ -183,17 +189,25 @@ public static class PhpCgiRuntime
         pool.AnchorPort = desiredPorts.Count > 0 ? desiredPorts[0] : PhpCgiPlanner.ResolvePlannedPort(settings, index.Value);
 
         // Drop workers that are no longer wanted (port outside the desired block) or that died.
-        for (var i = pool.Workers.Count - 1; i >= 0; i--)
+        var staleWorkers = new List<Worker>();
+        lock (pool.WorkersSync)
         {
-            var worker = pool.Workers[i];
-            var portWanted = desiredPorts.Contains(worker.Port);
-            if (forceRestart || !portWanted || !IsProcessAlive(worker.Pid))
+            for (var i = pool.Workers.Count - 1; i >= 0; i--)
             {
-                worker.Stopping = true;
-                ProcessKiller.TryKill(worker.Pid);
-                ProcessPortTools.InvalidatePortCache(worker.Port);
-                pool.Workers.RemoveAt(i);
+                var worker = pool.Workers[i];
+                var portWanted = desiredPorts.Contains(worker.Port);
+                if (forceRestart || !portWanted || !IsProcessAlive(worker.Pid))
+                {
+                    worker.Stopping = true;
+                    staleWorkers.Add(worker);
+                    pool.Workers.RemoveAt(i);
+                }
             }
+        }
+
+        foreach (var stale in staleWorkers)
+        {
+            DisposeAndKillWorker(stale);
         }
 
         var failures = new List<string>();
@@ -202,7 +216,12 @@ public static class PhpCgiRuntime
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var existing = pool.Workers.FirstOrDefault(w => w.Port == port);
+            Worker? existing;
+            lock (pool.WorkersSync)
+            {
+                existing = pool.Workers.FirstOrDefault(w => w.Port == port);
+            }
+
             if (existing is not null
                 && !forceRestart
                 && IsManagedWorkerHealthy(existing)
@@ -214,8 +233,11 @@ public static class PhpCgiRuntime
             if (existing is not null)
             {
                 existing.Stopping = true;
-                ProcessKiller.TryKill(existing.Pid);
-                pool.Workers.Remove(existing);
+                lock (pool.WorkersSync)
+                {
+                    pool.Workers.Remove(existing);
+                }
+                DisposeAndKillWorker(existing);
             }
 
             var (worker, failure) = await SpawnWorkerLockedAsync(
@@ -226,18 +248,27 @@ public static class PhpCgiRuntime
                 continue;
             }
 
-            pool.Workers.Add(worker);
+            lock (pool.WorkersSync)
+            {
+                pool.Workers.Add(worker);
+            }
             startedAny = true;
+        }
+
+        int activeCount;
+        lock (pool.WorkersSync)
+        {
+            activeCount = pool.Workers.Count;
         }
 
         if (startedAny)
         {
             diagnostics?.LogActivity(
                 "PHP",
-                $"FastCGI pool for {versionId}: {pool.Workers.Count}/{desiredPorts.Count} worker(s) up in {verWatch.ElapsedMilliseconds}ms");
+                $"FastCGI pool for {versionId}: {activeCount}/{desiredPorts.Count} worker(s) up in {verWatch.ElapsedMilliseconds}ms");
         }
 
-        if (pool.Workers.Count == 0)
+        if (activeCount == 0)
         {
             Managed.TryRemove(versionId, out _);
             return failures.Count > 0
@@ -344,6 +375,67 @@ public static class PhpCgiRuntime
     {
         try
         {
+            if (Managed.TryGetValue(versionId, out var prePool))
+            {
+                var now = DateTimeOffset.UtcNow;
+                int crashCount;
+                var scheduleCooldown = false;
+                var cooldownSeconds = 15;
+                CancellationToken cooldownToken = default;
+
+                lock (prePool.WorkersSync)
+                {
+                    if (now - prePool.LastCrashAt >= TimeSpan.FromSeconds(60))
+                    {
+                        prePool.CooldownCycleCount = 0;
+                    }
+
+                    if (now - prePool.LastCrashAt < TimeSpan.FromSeconds(10))
+                    {
+                        prePool.ConsecutiveCrashCount++;
+                    }
+                    else
+                    {
+                        prePool.ConsecutiveCrashCount = 1;
+                    }
+
+                    prePool.LastCrashAt = now;
+                    crashCount = prePool.ConsecutiveCrashCount;
+
+                    if (crashCount > 5 && !prePool.CooldownRetryPending)
+                    {
+                        prePool.CooldownRetryPending = true;
+                        prePool.CooldownCycleCount++;
+                        cooldownSeconds = ComputeCooldownDelaySeconds(prePool.CooldownCycleCount);
+                        cooldownToken = prePool.CooldownCts.Token;
+                        scheduleCooldown = true;
+                    }
+                }
+
+                if (crashCount > 5)
+                {
+                    if (scheduleCooldown)
+                    {
+                        prePool.Context?.Diagnostics?.LogUserError(
+                            "PHP",
+                            $"php-cgi for {versionId} crashed {crashCount} times rapidly — pausing immediate respawn and retrying in {cooldownSeconds}s.");
+                        _ = RunCooldownRecoveryAsync(
+                            versionId,
+                            prePool,
+                            TimeSpan.FromSeconds(cooldownSeconds),
+                            cooldownToken);
+                    }
+
+                    return;
+                }
+
+                if (crashCount > 1)
+                {
+                    var backoffMs = Math.Min(500 * (1 << (crashCount - 2)), 4000);
+                    await Task.Delay(backoffMs).ConfigureAwait(false);
+                }
+            }
+
             await EnsureSync.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -359,7 +451,7 @@ public static class PhpCgiRuntime
 
                 pool.Context.Diagnostics?.LogActivity(
                     "PHP",
-                    $"php-cgi worker for {versionId} exited — respawning immediately…");
+                    $"php-cgi worker for {versionId} exited — respawning…");
                 await ReconcileVersionLockedAsync(pool.Context, versionId, forceRestart: false, CancellationToken.None)
                     .ConfigureAwait(false);
             }
@@ -370,7 +462,100 @@ public static class PhpCgiRuntime
         }
         catch
         {
-            // Best-effort fast restart; the recovery timer remains the backstop.
+            // Best-effort fast restart; delayed cooldown recovery handles repeated rapid crashes.
+        }
+    }
+
+    public static int ComputeCooldownDelaySeconds(int cooldownCycleCount)
+    {
+        var shift = Math.Clamp(cooldownCycleCount - 1, 0, 2);
+        return Math.Min(15 * (1 << shift), 60);
+    }
+
+    private static async Task RunCooldownRecoveryAsync(
+        string versionId,
+        Pool scheduledPool,
+        TimeSpan delay,
+        CancellationToken cooldownToken)
+    {
+        try
+        {
+            await Task.Delay(delay, cooldownToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (ApplicationShutdownState.IsClosing || cooldownToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            await EnsureSync.WaitAsync(cooldownToken).ConfigureAwait(false);
+            try
+            {
+                if (ApplicationShutdownState.IsClosing || cooldownToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (!Managed.TryGetValue(versionId, out var currentPool)
+                    || !ReferenceEquals(currentPool, scheduledPool)
+                    || currentPool.Context is null)
+                {
+                    return;
+                }
+
+                lock (currentPool.WorkersSync)
+                {
+                    currentPool.CooldownRetryPending = false;
+                    currentPool.ConsecutiveCrashCount = 0;
+                }
+
+                currentPool.Context.Diagnostics?.LogActivity(
+                    "PHP",
+                    $"Cooldown elapsed for {versionId} — attempting automatic php-cgi pool recovery…");
+                var failure = await ReconcileVersionLockedAsync(
+                    currentPool.Context,
+                    versionId,
+                    forceRestart: false,
+                    cooldownToken).ConfigureAwait(false);
+
+                if (failure is not null && !ApplicationShutdownState.IsClosing && !cooldownToken.IsCancellationRequested)
+                {
+                    Managed.TryAdd(versionId, currentPool);
+                    TimeSpan nextDelay;
+                    CancellationToken nextToken;
+                    lock (currentPool.WorkersSync)
+                    {
+                        if (currentPool.CooldownRetryPending)
+                        {
+                            return;
+                        }
+
+                        currentPool.CooldownRetryPending = true;
+                        currentPool.CooldownCycleCount++;
+                        nextDelay = TimeSpan.FromSeconds(ComputeCooldownDelaySeconds(currentPool.CooldownCycleCount));
+                        nextToken = currentPool.CooldownCts.Token;
+                    }
+
+                    _ = RunCooldownRecoveryAsync(versionId, currentPool, nextDelay, nextToken);
+                }
+            }
+            finally
+            {
+                EnsureSync.Release();
+            }
+        }
+        catch
+        {
+            lock (scheduledPool.WorkersSync)
+            {
+                scheduledPool.CooldownRetryPending = false;
+            }
         }
     }
 
@@ -406,32 +591,45 @@ public static class PhpCgiRuntime
         string versionId) =>
         PhpCgiPlanner.ResolvePlannedPortForVersion(settings, registry, versionId);
 
-    public static Task StopAllPhpCgiAsync(CancellationToken cancellationToken = default)
+    public static async Task StopAllPhpCgiAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        foreach (var pool in Managed.Values)
+        await EnsureSync.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            KillPool(pool);
-        }
+            foreach (var pool in Managed.Values)
+            {
+                KillPool(pool);
+            }
 
-        Managed.Clear();
-        return Task.CompletedTask;
+            Managed.Clear();
+        }
+        finally
+        {
+            EnsureSync.Release();
+        }
     }
 
-    public static Task StopPhpCgiAsync(string versionId, CancellationToken cancellationToken = default)
+    public static async Task StopPhpCgiAsync(string versionId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(versionId))
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        if (Managed.TryRemove(versionId, out var pool))
+        await EnsureSync.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            KillPool(pool);
+            if (Managed.TryRemove(versionId, out var pool))
+            {
+                KillPool(pool);
+            }
         }
-
-        return Task.CompletedTask;
+        finally
+        {
+            EnsureSync.Release();
+        }
     }
 
     public static void KillOwnedPhpCgiOnPort(
@@ -468,7 +666,13 @@ public static class PhpCgiRuntime
         var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var pool in Managed.Values)
         {
-            if (pool.Workers.Any(w => IsProcessAlive(w.Pid)))
+            bool anyAlive;
+            lock (pool.WorkersSync)
+            {
+                anyAlive = pool.Workers.Any(w => IsProcessAlive(w.Pid));
+            }
+
+            if (anyAlive)
             {
                 result[pool.VersionId] = pool.AnchorPort;
             }
@@ -481,14 +685,21 @@ public static class PhpCgiRuntime
     {
         if (Managed.TryGetValue(versionId, out var pool))
         {
-            var alive = pool.Workers.FirstOrDefault(w => IsProcessAlive(w.Pid));
+            Worker? alive;
+            int count;
+            lock (pool.WorkersSync)
+            {
+                alive = pool.Workers.FirstOrDefault(w => IsProcessAlive(w.Pid));
+                count = pool.Workers.Count;
+            }
+
             if (alive is not null)
             {
                 pid = alive.Pid;
                 return true;
             }
 
-            if (pool.Workers.Count == 0)
+            if (count == 0)
             {
                 Managed.TryRemove(versionId, out _);
             }
@@ -506,19 +717,46 @@ public static class PhpCgiRuntime
             return [];
         }
 
-        return pool.Workers.Where(w => IsProcessAlive(w.Pid)).Select(w => w.Pid).ToList();
+        lock (pool.WorkersSync)
+        {
+            return pool.Workers.Where(w => IsProcessAlive(w.Pid)).Select(w => w.Pid).ToList();
+        }
     }
 
     private static void KillPool(Pool pool)
     {
-        foreach (var worker in pool.Workers)
+        List<Worker> snapshot;
+        CancellationTokenSource ctsToCancel;
+        lock (pool.WorkersSync)
         {
-            worker.Stopping = true;
-            ProcessKiller.TryKill(worker.Pid);
-            ProcessPortTools.InvalidatePortCache(worker.Port);
+            pool.CooldownRetryPending = false;
+            ctsToCancel = pool.CooldownCts;
+            pool.CooldownCts = new CancellationTokenSource();
+            snapshot = [.. pool.Workers];
+            pool.Workers.Clear();
         }
 
-        pool.Workers.Clear();
+        try
+        {
+            ctsToCancel.Cancel();
+            ctsToCancel.Dispose();
+        }
+        catch
+        {
+        }
+
+        foreach (var worker in snapshot)
+        {
+            worker.Stopping = true;
+            DisposeAndKillWorker(worker);
+        }
+    }
+
+    private static void DisposeAndKillWorker(Worker worker)
+    {
+        ProcessKiller.TryKill(worker.Pid);
+        ProcessPortTools.InvalidatePortCache(worker.Port);
+        try { worker.Process.Dispose(); } catch { }
     }
 
     /// <summary>

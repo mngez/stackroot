@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace Stackroot.Launcher;
 
@@ -7,6 +8,9 @@ internal static class Program
     private const string CurrentVersionFileName = "current.txt";
     private const string AppFolderName = "app";
     private const string AppExecutableName = "Stackroot.exe";
+    private static readonly Regex SafeVersionRegex = new(
+        @"^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     [STAThread]
     private static int Main()
@@ -23,18 +27,40 @@ internal static class Program
             return 1;
         }
 
-        var version = File.ReadAllText(currentFile).Trim();
-        if (string.IsNullOrWhiteSpace(version))
+        string version;
+        try
+        {
+            version = File.ReadAllText(currentFile).Trim();
+        }
+        catch (Exception ex)
         {
             NativeMessageBox.ShowError(
-                $"{CurrentVersionFileName} is empty.\n\nReinstall Stackroot from the latest installer.");
+                $"Could not read {CurrentVersionFileName}:\n{ex.Message}\n\nReinstall Stackroot from the latest installer.");
             return 1;
         }
 
-        CleanupOldVersions(installRoot, version);
+        if (string.IsNullOrWhiteSpace(version) || !SafeVersionRegex.IsMatch(version))
+        {
+            NativeMessageBox.ShowError(
+                $"{CurrentVersionFileName} is empty or invalid ('{version}').\n\nReinstall Stackroot from the latest installer.");
+            return 1;
+        }
 
-        var appDir = Path.Combine(installRoot, AppFolderName, version);
-        var appExe = Path.Combine(appDir, AppExecutableName);
+        var appRootFull = Path.GetFullPath(Path.Combine(installRoot, AppFolderName))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var appDir = Path.GetFullPath(Path.Combine(installRoot, AppFolderName, version));
+        var appExe = Path.GetFullPath(Path.Combine(appDir, AppExecutableName));
+
+        if (!appExe.StartsWith(appRootFull, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(Environment.ProcessPath)
+                && string.Equals(appExe, Path.GetFullPath(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase)))
+        {
+            NativeMessageBox.ShowError(
+                $"Invalid target path in {CurrentVersionFileName}.\n\nReinstall Stackroot from the latest installer.");
+            return 1;
+        }
+
         if (!File.Exists(appExe))
         {
             NativeMessageBox.ShowError(
@@ -48,9 +74,13 @@ internal static class Program
             {
                 FileName = appExe,
                 WorkingDirectory = appDir,
-                UseShellExecute = false,
-                Arguments = BuildUserArgumentString()
+                UseShellExecute = false
             };
+
+            foreach (var arg in Environment.GetCommandLineArgs().Skip(1))
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
 
             using var process = Process.Start(startInfo);
             if (process is null)
@@ -59,6 +89,7 @@ internal static class Program
                 return 1;
             }
 
+            CleanupOldVersions(installRoot, version);
             return 0;
         }
         catch (Exception ex)
@@ -101,20 +132,20 @@ internal static class Program
 
     private static void TryDeleteDirectoryWithRetries(string directoryPath)
     {
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
             try
             {
                 Directory.Delete(directoryPath, recursive: true);
                 return;
             }
-            catch (IOException) when (attempt < 4)
+            catch (IOException) when (attempt < 2)
             {
-                Thread.Sleep(400);
+                Thread.Sleep(250);
             }
-            catch (UnauthorizedAccessException) when (attempt < 4)
+            catch (UnauthorizedAccessException) when (attempt < 2)
             {
-                Thread.Sleep(400);
+                Thread.Sleep(250);
             }
             catch
             {
@@ -122,12 +153,4 @@ internal static class Program
             }
         }
     }
-
-    private static string BuildUserArgumentString() =>
-        string.Join(' ', Environment.GetCommandLineArgs().Skip(1).Select(Quote));
-
-    private static string Quote(string value) =>
-        value.Contains(' ') || value.Contains('"')
-            ? $"\"{value.Replace("\"", "\\\"")}\""
-            : value;
 }

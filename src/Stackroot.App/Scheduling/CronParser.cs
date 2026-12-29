@@ -1,104 +1,344 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace Stackroot.App.Scheduling;
 
 public static class CronParser
 {
+    private static readonly Regex AlphanumericTokenRegex = new(@"[A-Za-z0-9]+", RegexOptions.Compiled);
+
+    private static readonly Dictionary<string, string> MonthNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["JAN"] = "1",
+        ["FEB"] = "2",
+        ["MAR"] = "3",
+        ["APR"] = "4",
+        ["MAY"] = "5",
+        ["JUN"] = "6",
+        ["JUL"] = "7",
+        ["AUG"] = "8",
+        ["SEP"] = "9",
+        ["OCT"] = "10",
+        ["NOV"] = "11",
+        ["DEC"] = "12"
+    };
+
+    private static readonly Dictionary<string, string> DayNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["SUN"] = "0",
+        ["MON"] = "1",
+        ["TUE"] = "2",
+        ["WED"] = "3",
+        ["THU"] = "4",
+        ["FRI"] = "5",
+        ["SAT"] = "6"
+    };
+
+    public static bool IsValid(string? cron)
+    {
+        if (string.IsNullOrWhiteSpace(cron))
+        {
+            return false;
+        }
+
+        var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 5)
+        {
+            return false;
+        }
+
+        return IsFieldValid(parts[0], 0, 59)
+            && IsFieldValid(parts[1], 0, 23)
+            && IsFieldValid(parts[2], 1, 31)
+            && IsFieldValid(NormalizeMonthNames(parts[3]), 1, 12)
+            && IsFieldValid(NormalizeDayNames(parts[4]), 0, 7);
+    }
+
+    public static bool MatchesDateTime(string cron, DateTime candidate)
+    {
+        if (string.IsNullOrWhiteSpace(cron))
+        {
+            return false;
+        }
+
+        var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 5 || !IsValid(cron))
+        {
+            return false;
+        }
+
+        var normalizedMonth = NormalizeMonthNames(parts[3]);
+        var normalizedDow = NormalizeDayNames(parts[4]);
+
+        return MatchesField(candidate.Minute, parts[0], 0, 59)
+            && MatchesField(candidate.Hour, parts[1], 0, 23)
+            && MatchesField(candidate.Month, normalizedMonth, 1, 12)
+            && MatchesDay(candidate, parts[2], parts[4], normalizedDow);
+    }
+
     /// <summary>Returns the next DateTime after 'after' that matches the cron expression.</summary>
     public static DateTime? GetNextRun(string cron, DateTime? after = null)
     {
-        var now = after ?? DateTime.Now;
-        // Start from the next minute
-        var candidate = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0).AddMinutes(1);
+        if (!IsValid(cron))
+        {
+            return null;
+        }
 
         var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 5) return null;
+        var normalizedMonth = NormalizeMonthNames(parts[3]);
+        var normalizedDow = NormalizeDayNames(parts[4]);
+        var now = after ?? DateTime.Now;
+        var candidate = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind).AddMinutes(1);
 
-        // Try up to 2 years ahead
         var limit = candidate.AddYears(2);
         while (candidate <= limit)
         {
-            if (Matches(candidate.Minute, parts[0])
-                && Matches(candidate.Hour, parts[1])
-                && Matches(candidate.Day, parts[2])
-                && Matches(candidate.Month, parts[3])
-                && MatchesDayOfWeek((int)candidate.DayOfWeek, parts[4]))
+            if (!MatchesField(candidate.Month, normalizedMonth, 1, 12))
+            {
+                candidate = new DateTime(candidate.Year, candidate.Month, 1, 0, 0, 0, candidate.Kind).AddMonths(1);
+                continue;
+            }
+
+            if (!MatchesDay(candidate, parts[2], parts[4], normalizedDow))
+            {
+                candidate = new DateTime(candidate.Year, candidate.Month, candidate.Day, 0, 0, 0, candidate.Kind).AddDays(1);
+                continue;
+            }
+
+            if (!MatchesField(candidate.Hour, parts[1], 0, 23))
+            {
+                candidate = new DateTime(candidate.Year, candidate.Month, candidate.Day, candidate.Hour, 0, 0, candidate.Kind).AddHours(1);
+                continue;
+            }
+
+            if (MatchesField(candidate.Minute, parts[0], 0, 59))
             {
                 return candidate;
             }
+
             candidate = candidate.AddMinutes(1);
         }
+
         return null;
     }
 
-    private static bool Matches(int value, string field)
-    {
-        if (field == "*") return true;
+    private static string NormalizeMonthNames(string field) =>
+        NormalizeFieldNames(field, MonthNames);
 
-        foreach (var part in field.Split(','))
+    private static string NormalizeDayNames(string field) =>
+        NormalizeFieldNames(field, DayNames);
+
+    private static string NormalizeFieldNames(string field, IReadOnlyDictionary<string, string> map) =>
+        AlphanumericTokenRegex.Replace(
+            field,
+            match => map.TryGetValue(match.Value, out var digit) ? digit : match.Value);
+
+    private static bool MatchesDay(DateTime candidate, string domField, string rawDowField, string normalizedDowField)
+    {
+        var domWildcard = domField.Trim() == "*";
+        var dowWildcard = rawDowField.Trim() == "*";
+
+        if (domWildcard && dowWildcard)
         {
-            var trimmed = part.Trim();
-            if (trimmed == "*") return true;
+            return true;
+        }
+
+        if (domWildcard)
+        {
+            return MatchesDayOfWeekNormalized((int)candidate.DayOfWeek, normalizedDowField);
+        }
+
+        if (dowWildcard)
+        {
+            return MatchesField(candidate.Day, domField, 1, 31);
+        }
+
+        // Standard cron semantics: when both day-of-month and day-of-week are restricted (not '*'),
+        // a date matches if EITHER field matches.
+        return MatchesField(candidate.Day, domField, 1, 31)
+            || MatchesDayOfWeekNormalized((int)candidate.DayOfWeek, normalizedDowField);
+    }
+
+    private static bool IsFieldValid(string field, int min, int max)
+    {
+        if (string.IsNullOrWhiteSpace(field))
+        {
+            return false;
+        }
+
+        if (field == "*")
+        {
+            return true;
+        }
+
+        foreach (var rawPart in field.Split(','))
+        {
+            var trimmed = rawPart.Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                return false;
+            }
+
+            if (trimmed == "*")
+            {
+                continue;
+            }
 
             if (trimmed.Contains('/'))
             {
                 var stepParts = trimmed.Split('/');
-                var range = stepParts[0];
-                if (!int.TryParse(stepParts[1], out var step)) continue;
-                int start = 0, end = 59;
-                if (range != "*")
+                if (stepParts.Length != 2
+                    || !int.TryParse(stepParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var step)
+                    || step <= 0)
                 {
-                    if (range.Contains('-'))
-                    {
-                        var rp = range.Split('-');
-                        if (!int.TryParse(rp[0], out start)) continue;
-                        if (!int.TryParse(rp[1], out end)) continue;
-                    }
-                    else if (!int.TryParse(range, out start))
-                        continue;
+                    return false;
                 }
-                for (var i = start; i <= end; i += step)
-                    if (i == value) return true;
-                return false;
+
+                var range = stepParts[0];
+                if (range == "*")
+                {
+                    continue;
+                }
+
+                if (range.Contains('-'))
+                {
+                    if (!TryParseBounds(range, min, max, out _, out _))
+                    {
+                        return false;
+                    }
+                }
+                else if (!int.TryParse(range, NumberStyles.None, CultureInfo.InvariantCulture, out var start)
+                         || start < min || start > max)
+                {
+                    return false;
+                }
+
+                continue;
             }
 
             if (trimmed.Contains('-'))
             {
-                var rp = trimmed.Split('-');
-                if (!int.TryParse(rp[0], out var lo)) continue;
-                if (!int.TryParse(rp[1], out var hi)) continue;
-                if (value >= lo && value <= hi) return true;
+                if (!TryParseBounds(trimmed, min, max, out _, out _))
+                {
+                    return false;
+                }
+
                 continue;
             }
 
-            if (int.TryParse(trimmed, out var v) && v == value) return true;
+            if (!int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out var single)
+                || single < min || single > max)
+            {
+                return false;
+            }
         }
-        return false;
+
+        return true;
     }
 
-    private static bool MatchesDayOfWeek(int dow, string field)
+    private static bool TryParseBounds(string range, int min, int max, out int lo, out int hi)
     {
-        // 0 = Sunday in DateTime, cron uses 0-7 (0 and 7 both Sunday)
-        if (field == "*") return true;
+        lo = 0;
+        hi = 0;
+        var rp = range.Split('-');
+        if (rp.Length != 2
+            || !int.TryParse(rp[0], NumberStyles.None, CultureInfo.InvariantCulture, out lo)
+            || !int.TryParse(rp[1], NumberStyles.None, CultureInfo.InvariantCulture, out hi))
+        {
+            return false;
+        }
+
+        return lo >= min && hi <= max && lo <= hi;
+    }
+
+    private static bool MatchesField(int value, string field, int min, int max)
+    {
+        if (field == "*")
+        {
+            return true;
+        }
+
         foreach (var part in field.Split(','))
         {
             var trimmed = part.Trim();
-            if (trimmed == "*") return true;
-            if (int.TryParse(trimmed, out var v))
+            if (trimmed == "*")
             {
-                if (v == 7) v = 0;
-                if (v == dow) return true;
+                return true;
+            }
+
+            if (trimmed.Contains('/'))
+            {
+                var stepParts = trimmed.Split('/');
+                if (stepParts.Length != 2
+                    || !int.TryParse(stepParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var step)
+                    || step <= 0)
+                {
+                    continue;
+                }
+
+                int start = min, end = max;
+                var range = stepParts[0];
+                if (range != "*")
+                {
+                    if (range.Contains('-'))
+                    {
+                        if (!TryParseBounds(range, min, max, out start, out end))
+                        {
+                            continue;
+                        }
+                    }
+                    else if (!int.TryParse(range, NumberStyles.None, CultureInfo.InvariantCulture, out start)
+                             || start < min || start > max)
+                    {
+                        continue;
+                    }
+                }
+
+                if (value >= start && value <= end && (value - start) % step == 0)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (trimmed.Contains('-'))
+            {
+                if (TryParseBounds(trimmed, min, max, out var lo, out var hi)
+                    && value >= lo && value <= hi)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out var v)
+                && v >= min && v <= max && v == value)
+            {
+                return true;
             }
         }
+
         return false;
+    }
+
+    private static bool MatchesDayOfWeekNormalized(int dow, string normalizedField)
+    {
+        // 0 = Sunday in DateTime; cron accepts both 0 and 7 for Sunday.
+        return MatchesField(dow, normalizedField, 0, 7)
+            || (dow == 0 && MatchesField(7, normalizedField, 0, 7));
     }
 
     /// <summary>Human-readable description of a cron expression.</summary>
     public static string Describe(string cron)
     {
-        var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 5) return "Invalid";
+        if (!IsValid(cron))
+        {
+            return "Invalid";
+        }
 
+        var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (cron == "* * * * *") return "Every minute";
         if (parts[0] != "*" && parts[1] == "*" && parts[2] == "*" && parts[3] == "*" && parts[4] == "*")
         {

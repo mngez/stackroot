@@ -84,7 +84,7 @@ if (-not (Test-Path -LiteralPath $VcRedistBundlePath) -or (Get-Item -LiteralPath
 }
 
 $LauncherVersionFile = Join-Path $Root "installer/pinned/launcher.version"
-$LauncherProtocolVersion = "2"
+$LauncherProtocolVersion = "9"
 if (Test-Path -LiteralPath $LauncherVersionFile) {
     $LauncherProtocolVersion = (Get-Content -LiteralPath $LauncherVersionFile -Raw).Trim()
 }
@@ -120,4 +120,10 @@ if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
 
 if (-not (Test-Path $SetupPath)) { throw "Installer not created: $SetupPath" }
 
+$SetupHash = (Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$ChecksumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($ChecksumsPath, "$SetupHash  $SetupName`n", $Utf8NoBom)
+
 Write-Host "Pack: $SetupPath"
+Write-Host "SHA256: $SetupHash ($ChecksumsPath)"

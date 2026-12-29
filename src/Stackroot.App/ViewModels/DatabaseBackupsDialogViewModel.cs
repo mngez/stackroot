@@ -14,6 +14,8 @@ using Stackroot.App.Services;
 
 using Stackroot.App.Views;
 
+using Stackroot.Core.Abstractions;
+
 using Stackroot.Core.Databases;
 
 using Stackroot.Core.Databases.Models;
@@ -104,6 +106,8 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
 
     private readonly string? _databaseNameFilter;
 
+    private readonly SqlEngine? _engineFilter;
+
     private string _statusMessage = string.Empty;
 
     private string _selectionSummary = string.Empty;
@@ -122,7 +126,9 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
 
         BackgroundAlertService alertService,
 
-        string? databaseNameFilter = null)
+        string? databaseNameFilter = null,
+
+        SqlEngine? engineFilter = null)
 
     {
 
@@ -133,6 +139,8 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
         _alertService = alertService;
 
         _databaseNameFilter = databaseNameFilter;
+
+        _engineFilter = engineFilter;
 
 
 
@@ -164,7 +172,9 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
 
         ? "Database backups"
 
-        : $"Backups for \"{_databaseNameFilter}\"";
+        : _engineFilter is { } engine
+            ? $"Backups for \"{_databaseNameFilter}\" ({engine})"
+            : $"Backups for \"{_databaseNameFilter}\"";
 
 
 
@@ -295,7 +305,7 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
 
         Backups.Clear();
 
-        foreach (var backup in _databaseManager.ListBackups(_databaseNameFilter))
+        foreach (var backup in _databaseManager.ListBackups(_databaseNameFilter, _engineFilter))
 
         {
 
@@ -359,7 +369,7 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
 
         var backup = SelectedBackup.Info;
 
-        var choice = PickRestoreTarget(backup.DatabaseName ?? _databaseNameFilter);
+        var choice = PickRestoreTarget(backup.DatabaseName ?? _databaseNameFilter, backup.Engine ?? _engineFilter);
         if (choice is null)
         {
             return;
@@ -375,12 +385,13 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
 
         var result = await _activity.RunBackgroundAsync<string>(
             "Databases",
-            $"Restore database '{targetName}'",
+            $"Restore database '{targetName}' ({choice.Engine})",
             () => Task.Run(() => _databaseManager.RestoreBackup(
                 backup.FullPath,
                 targetName,
                 choice.ReplaceExistingDatabase,
-                choice.DisableForeignKeyChecks)),
+                choice.DisableForeignKeyChecks,
+                choice.Engine)),
 
             value => IsBusy = value,
 
@@ -477,7 +488,7 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
             : "No backup files found yet.";
     }
 
-    private RestoreTargetChoice? PickRestoreTarget(string? suggestedName)
+    private RestoreTargetChoice? PickRestoreTarget(string? suggestedName, SqlEngine? suggestedEngine)
     {
         var databases = _databaseManager.List();
         if (databases.Count == 0)
@@ -486,12 +497,27 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
             return null;
         }
 
-        var options = databases.Select(db => db.Name).ToList();
-        var initial = !string.IsNullOrWhiteSpace(_databaseNameFilter)
-            ? _databaseNameFilter
-            : suggestedName is not null && options.Contains(suggestedName, StringComparer.OrdinalIgnoreCase)
-                ? suggestedName
-                : options[0];
+        var options = databases
+            .Select(db => new RestoreDatabaseOption(db.Name, db.Engine))
+            .ToList();
+
+        RestoreDatabaseOption? initial = null;
+        if (!string.IsNullOrWhiteSpace(_databaseNameFilter))
+        {
+            initial = options.FirstOrDefault(o =>
+                (_engineFilter is null || o.Engine == _engineFilter.Value)
+                && string.Equals(o.Name, _databaseNameFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        initial ??= suggestedName is not null
+            ? options.FirstOrDefault(o =>
+                (suggestedEngine is null || o.Engine == suggestedEngine.Value)
+                && string.Equals(o.Name, suggestedName, StringComparison.OrdinalIgnoreCase))
+              ?? options.FirstOrDefault(o => string.Equals(o.Name, suggestedName, StringComparison.OrdinalIgnoreCase))
+            : null;
+        initial ??= suggestedEngine is not null
+            ? options.FirstOrDefault(o => o.Engine == suggestedEngine.Value) ?? options[0]
+            : options[0];
 
         var dialogVm = new PickDatabaseForRestoreDialogViewModel(options, initial);
         var owner = System.Windows.Application.Current?.MainWindow;
@@ -504,32 +530,39 @@ public sealed class DatabaseBackupsDialogViewModel : ViewModelBase
         dialogVm.RequestClose += (_, _) => dialog.Close();
         dialog.ShowDialog();
 
-        if (!dialogVm.IsConfirmed || string.IsNullOrWhiteSpace(dialogVm.SelectedDatabase))
+        if (!dialogVm.IsConfirmed || dialogVm.SelectedDatabase is null)
         {
             return null;
         }
 
         return new RestoreTargetChoice(
-            dialogVm.SelectedDatabase,
+            dialogVm.SelectedDatabase.Name,
+            dialogVm.SelectedDatabase.Engine,
             dialogVm.ReplaceDatabaseBeforeRestore,
             dialogVm.DisableForeignKeyChecks);
     }
 
     private sealed record RestoreTargetChoice(
         string DatabaseName,
+        SqlEngine Engine,
         bool ReplaceExistingDatabase,
         bool DisableForeignKeyChecks);
 }
 
+public sealed record RestoreDatabaseOption(string Name, SqlEngine Engine)
+{
+    public override string ToString() => $"{Name} ({Engine})";
+}
+
 public sealed class PickDatabaseForRestoreDialogViewModel : ViewModelBase
 {
-    public ObservableCollection<string> Databases { get; } = [];
+    public ObservableCollection<RestoreDatabaseOption> Databases { get; } = [];
 
-    private string? _selectedDatabase;
+    private RestoreDatabaseOption? _selectedDatabase;
     private bool _replaceDatabaseBeforeRestore;
     private bool _disableForeignKeyChecks;
 
-    public string? SelectedDatabase
+    public RestoreDatabaseOption? SelectedDatabase
     {
         get => _selectedDatabase;
         set => SetProperty(ref _selectedDatabase, value);
@@ -554,14 +587,14 @@ public sealed class PickDatabaseForRestoreDialogViewModel : ViewModelBase
 
     public event EventHandler? RequestClose;
 
-    public PickDatabaseForRestoreDialogViewModel(List<string> databaseNames, string? initialSelection)
+    public PickDatabaseForRestoreDialogViewModel(List<RestoreDatabaseOption> databases, RestoreDatabaseOption? initialSelection)
     {
-        foreach (var name in databaseNames)
-            Databases.Add(name);
+        foreach (var db in databases)
+            Databases.Add(db);
 
         SelectedDatabase = initialSelection;
 
-        RestoreCommand = new RelayCommand(_ => ConfirmRestore(), _ => !string.IsNullOrWhiteSpace(SelectedDatabase));
+        RestoreCommand = new RelayCommand(_ => ConfirmRestore(), _ => SelectedDatabase is not null);
         CancelCommand = new RelayCommand(_ => CancelRestore());
     }
 
@@ -580,7 +613,7 @@ public sealed class PickDatabaseForRestoreDialogViewModel : ViewModelBase
 
     private void ConfirmRestore()
     {
-        if (string.IsNullOrWhiteSpace(SelectedDatabase))
+        if (SelectedDatabase is null)
         {
             return;
         }

@@ -58,7 +58,15 @@ public sealed class DownloadCacheStore
             var segment = Path.GetFileName(uri.LocalPath);
             if (!string.IsNullOrWhiteSpace(segment) && segment.Contains('.', StringComparison.Ordinal))
             {
-                return SanitizeFileName(segment);
+                var sanitizedSegment = SanitizeFileName(segment);
+                // Prefix versionless upstream filenames (e.g. wp-cli.phar, nvm-noinstall.zip, mailpit-windows-amd64.zip)
+                // with packageId so upgrading versions never collides on a stale cached file.
+                if (!string.IsNullOrWhiteSpace(packageId) && !sanitizedSegment.Any(char.IsAsciiDigit))
+                {
+                    return SanitizeFileName($"{packageId}-{sanitizedSegment}");
+                }
+
+                return sanitizedSegment;
             }
         }
 
@@ -110,7 +118,9 @@ public sealed class DownloadCacheStore
         }
 
         var fullPath = Path.GetFullPath(path);
-        var root = Path.GetFullPath(CacheRoot);
+        var root = Path.GetFullPath(CacheRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
         return fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase);
     }
 

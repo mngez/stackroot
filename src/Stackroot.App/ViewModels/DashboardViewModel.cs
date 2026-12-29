@@ -138,8 +138,8 @@ public sealed class DashboardViewModel : ViewModelBase
         _serviceManager.LiveStatusChanged += OnServiceLiveStatusChanged;
         _serviceManager.SupervisionAlert += OnServiceSupervisionAlert;
         _services.GetRequiredService<TestDnsCoordinator>().StatusChanged += OnTestDnsStatusChanged;
-        _taskScheduler.TaskExecuted += (_, _) => UpdateEnvironmentHealth();
-        _taskScheduler.StatusChanged += (_, _) => UpdateEnvironmentHealth();
+        _taskScheduler.TaskExecuted += (_, _) => Application.Current?.Dispatcher.BeginInvoke(UpdateEnvironmentHealth);
+        _taskScheduler.StatusChanged += (_, _) => Application.Current?.Dispatcher.BeginInvoke(UpdateEnvironmentHealth);
 
         RefreshCommand = new RelayCommand(_ => _ = RefreshAsync(resyncStructure: true), _ => !IsRefreshing && !IsAllBusy && !IsProcessBulkBusy);
         StopAllCommand = new RelayCommand(_ => _ = StopAllAsync(), _ => !IsAllBusy && AnyRunning);

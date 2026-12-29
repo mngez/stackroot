@@ -100,6 +100,7 @@
     <!-- ── Sites ── -->
     <sys:String x:Key="Loc.Sites.Title">웹 도메인</sys:String>
     <sys:String x:Key="Loc.Sites.Subtitle">상태별로 그룹화된 로컬 개발 도메인</sys:String>
+    <sys:String x:Key="Loc.Sites.Loading">사이트 불러오는 중…</sys:String>
     <sys:String x:Key="Loc.Sites.RestoreFromBackup">백업에서 복구</sys:String>
     <sys:String x:Key="Loc.Sites.AddDomain">도메인 추가</sys:String>
     <sys:String x:Key="Loc.Sites.WwwRoot">WWW 루트</sys:String>
@@ -287,6 +288,7 @@
         <sys:String x:Key="Loc.Php.ImportProfile">프로필 가져오기</sys:String>
         <sys:String x:Key="Loc.Php.InstallingVersions">PHP 버전 설치 중</sys:String>
         <sys:String x:Key="Loc.Php.InstallingHint">설치는 백그라운드에서 실행됩니다. 위의 목록에서 다른 버전을 대기열에 추가할 수 있습니다.</sys:String>
+        <sys:String x:Key="Loc.Php.OlderVersions">-- 이전 버전 --</sys:String>
     
         <!-- ── Node ── -->
         <sys:String x:Key="Loc.Node.Title">Node</sys:String>

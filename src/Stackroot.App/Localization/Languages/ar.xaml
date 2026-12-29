@@ -100,6 +100,7 @@
     <!-- ── Sites ── -->
     <sys:String x:Key="Loc.Sites.Title">النطاقات المحلية</sys:String>
     <sys:String x:Key="Loc.Sites.Subtitle">نطاقات التطوير المحلية مجمّعة حسب الحالة</sys:String>
+    <sys:String x:Key="Loc.Sites.Loading">جارٍ تحميل المواقع…</sys:String>
     <sys:String x:Key="Loc.Sites.RestoreFromBackup">استعادة من نسخة احتياطية</sys:String>
     <sys:String x:Key="Loc.Sites.AddDomain">إضافة نطاق</sys:String>
     <sys:String x:Key="Loc.Sites.WwwRoot">مجلد WWW</sys:String>
@@ -286,6 +287,7 @@
     <sys:String x:Key="Loc.Php.ImportProfile">استيراد ملف التعريف</sys:String>
     <sys:String x:Key="Loc.Php.InstallingVersions">تثبيت إصدارات PHP</sys:String>
     <sys:String x:Key="Loc.Php.InstallingHint">تعمل عمليات التثبيت في الخلفية. يمكنك إضافة إصدار آخر من القائمة أعلاه.</sys:String>
+    <sys:String x:Key="Loc.Php.OlderVersions">-- إصدارات أقدم --</sys:String>
 
     <!-- ── Node ── -->
     <sys:String x:Key="Loc.Node.Title">Node</sys:String>

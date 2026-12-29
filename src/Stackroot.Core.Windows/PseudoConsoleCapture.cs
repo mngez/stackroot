@@ -47,15 +47,18 @@ public static class PseudoConsoleCapture
         Task? readTask = null;
         StreamReader? outputReader = null;
         FileStream? outputStream = null;
+        var attributeListInitialized = false;
+        SafeFileHandle? inputRead = null;
 
         try
         {
-            CreateInheritPipe(out var inputRead, out inputWrite);
+            CreateInheritPipe(out inputRead, out inputWrite);
             CreateInheritPipe(out outputRead, out var outputWrite);
 
             var size = new Coord { X = columns, Y = rows };
             var hr = CreatePseudoConsole(size, inputRead.DangerousGetHandle(), outputWrite.DangerousGetHandle(), 0, out pseudoConsole);
             inputRead.Dispose();
+            inputRead = null;
             outputWrite.Dispose();
 
             if (hr != 0)
@@ -83,6 +86,7 @@ public static class PseudoConsoleCapture
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             }
+            attributeListInitialized = true;
 
             startupInfo.lpAttributeList = attributeList;
             if (!UpdateProcThreadAttribute(
@@ -121,43 +125,65 @@ public static class PseudoConsoleCapture
 
             processHandle = processInfo.hProcess;
             CloseHandle(processInfo.hThread);
-            process = Process.GetProcessById(processInfo.dwProcessId);
-            var cancelToken = registerCancel(process);
+            try
+            {
+                process = Process.GetProcessById(processInfo.dwProcessId);
+            }
+            catch (ArgumentException)
+            {
+                // Child already exited immediately after CreateProcessW.
+                process = null;
+            }
+            var cancelToken = process is not null ? registerCancel(process) : CancellationToken.None;
 
             var outputBuilder = new StringBuilder();
             outputStream = new FileStream(outputRead, FileAccess.Read);
+            outputRead = null; // Owned by outputStream now.
             outputReader = new StreamReader(outputStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
 
             var capturedReader = outputReader;
             readTask = Task.Run(() => PumpOutput(capturedReader, logWriter, outputBuilder));
 
             var (exitCode, error) = WaitForProcessExit(processHandle, cancelToken, process);
-            var cancelled = cancelToken.IsCancellationRequested;
 
             inputWrite?.Dispose();
             inputWrite = null;
 
-            if (cancelled && pseudoConsole != IntPtr.Zero)
+            // Closing the pseudo-console signals EOF to outputReader so PumpOutput finishes cleanly without truncation.
+            if (pseudoConsole != IntPtr.Zero)
             {
                 ClosePseudoConsole(pseudoConsole);
                 pseudoConsole = IntPtr.Zero;
             }
 
-            CloseOutputPump(ref outputReader, ref outputStream);
             DrainReadTask(readTask);
             readTask = null;
+            CloseOutputPump(ref outputReader, ref outputStream);
 
-            return new CapturedProcessResult(exitCode, outputBuilder.ToString(), error);
+            string capturedText;
+            lock (outputBuilder)
+            {
+                capturedText = outputBuilder.ToString();
+            }
+
+            return new CapturedProcessResult(exitCode, capturedText, error);
         }
         finally
         {
+            if (pseudoConsole != IntPtr.Zero)
+            {
+                ClosePseudoConsole(pseudoConsole);
+                pseudoConsole = IntPtr.Zero;
+            }
+
             DrainReadTask(readTask);
             readTask = null;
 
             CloseOutputPump(ref outputReader, ref outputStream);
             process?.Dispose();
+            inputRead?.Dispose();
             inputWrite?.Dispose();
-            // outputStream owns the read side of the pipe — do not dispose outputRead again.
+            outputRead?.Dispose();
 
             if (processHandle != IntPtr.Zero)
             {
@@ -166,13 +192,11 @@ public static class PseudoConsoleCapture
 
             if (attributeList != IntPtr.Zero)
             {
-                DeleteProcThreadAttributeList(attributeList);
+                if (attributeListInitialized)
+                {
+                    DeleteProcThreadAttributeList(attributeList);
+                }
                 Marshal.FreeHGlobal(attributeList);
-            }
-
-            if (pseudoConsole != IntPtr.Zero)
-            {
-                ClosePseudoConsole(pseudoConsole);
             }
         }
     }
@@ -202,6 +226,10 @@ public static class PseudoConsoleCapture
         catch (ObjectDisposedException)
         {
             // Process ended and handles were closed — expected during cancel/shutdown.
+        }
+        catch (IOException)
+        {
+            // Pipe broken/closed on ConPTY teardown.
         }
     }
 
@@ -289,7 +317,8 @@ public static class PseudoConsoleCapture
             return argument;
         }
 
-        var quoted = new StringBuilder('"');
+        var quoted = new StringBuilder(argument.Length + 2);
+        quoted.Append('"');
         for (var i = 0; i < argument.Length; i++)
         {
             var backslashes = 0;
@@ -349,7 +378,7 @@ public static class PseudoConsoleCapture
     private static (int ExitCode, string Error) WaitForProcessExit(
         IntPtr processHandle,
         CancellationToken cancelToken,
-        Process process)
+        Process? process)
     {
         while (true)
         {
@@ -359,27 +388,31 @@ public static class PseudoConsoleCapture
                 return (-1, "Command cancelled.");
             }
 
-            if (!GetExitCodeProcess(processHandle, out var exitCode))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            }
-
-            if (exitCode != StillActive)
+            var waitResult = WaitForSingleObject(processHandle, 50);
+            if (waitResult == 0)
             {
                 if (cancelToken.IsCancellationRequested)
                 {
                     return (-1, "Command cancelled.");
                 }
 
+                if (!GetExitCodeProcess(processHandle, out var exitCode))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+
                 return ((int)exitCode, string.Empty);
             }
-
-            WaitForSingleObject(processHandle, 50);
         }
     }
 
-    private static void TryKillProcessTree(Process process)
+    private static void TryKillProcessTree(Process? process)
     {
+        if (process is null)
+        {
+            return;
+        }
+
         try
         {
             if (!process.HasExited)

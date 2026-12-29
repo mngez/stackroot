@@ -287,7 +287,8 @@ public sealed class SettingsStore
                         SslEnabled = patch.SslEnabled ?? current.SslEnabled,
                         AutoStart = patch.AutoStart,
                         Supervise = patch.Supervise,
-                        PackageId = patch.PackageId ?? current.PackageId
+                        PackageId = patch.PackageId ?? current.PackageId,
+                        PhpVersionId = patch.PhpVersionId ?? current.PhpVersionId
                     }
                 }
             };
@@ -367,6 +368,8 @@ public sealed class SettingsStore
             {
                 Mysql = patch.Mysql ?? settings.Databases.Mysql,
                 Mariadb = patch.Mariadb ?? settings.Databases.Mariadb,
+                Postgresql = patch.Postgresql ?? settings.Databases.Postgresql,
+                Mongodb = patch.Mongodb ?? settings.Databases.Mongodb,
                 ActiveSqlEngine = patch.ActiveSqlEngine ?? settings.Databases.ActiveSqlEngine
             }
         });
@@ -589,6 +592,8 @@ public sealed class SettingsStore
             {
                 Mysql = stored.Databases.Mysql ?? defaults.Databases.Mysql,
                 Mariadb = stored.Databases.Mariadb ?? defaults.Databases.Mariadb,
+                Postgresql = stored.Databases.Postgresql ?? defaults.Databases.Postgresql,
+                Mongodb = stored.Databases.Mongodb ?? defaults.Databases.Mongodb,
                 ActiveSqlEngine = stored.Databases.ActiveSqlEngine ?? defaults.Databases.ActiveSqlEngine
             },
             Phpmyadmin = defaults.Phpmyadmin with
@@ -723,7 +728,8 @@ public sealed class SettingsStore
                     SslEnabled = current.SslEnabled ?? fallback.SslEnabled,
                     AutoStart = current.AutoStart,
                     Supervise = current.Supervise,
-                    PackageId = current.PackageId ?? fallback.PackageId
+                    PackageId = current.PackageId ?? fallback.PackageId,
+                    PhpVersionId = current.PhpVersionId ?? fallback.PhpVersionId
                 };
             }
             else

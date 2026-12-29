@@ -34,7 +34,7 @@ internal static class DevSslDotNetCertificateGenerator
                 domains,
                 ipAddresses,
                 notBefore,
-                DateTimeOffset.UtcNow.AddYears(2));
+                DateTimeOffset.UtcNow.AddDays(365));
 
             WritePem(caCertPath, caCertificate.ExportCertificatePem());
             WritePem(caKeyPath, caKey.ExportRSAPrivateKeyPem());
@@ -82,7 +82,7 @@ internal static class DevSslDotNetCertificateGenerator
                 domains,
                 ipAddresses,
                 notBefore,
-                DateTimeOffset.UtcNow.AddYears(2));
+                DateTimeOffset.UtcNow.AddDays(365));
 
             WritePem(devCertPath, serverCertificate.ExportCertificatePem());
             WritePem(devKeyPath, serverKey.ExportRSAPrivateKeyPem());

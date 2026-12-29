@@ -107,6 +107,54 @@ public sealed class SiteRestoreService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    public static SqlEngine? ParseManifestEngine(string? raw) =>
+        !string.IsNullOrWhiteSpace(raw) && Enum.TryParse<SqlEngine>(raw.Trim(), ignoreCase: true, out var parsed)
+            ? parsed
+            : null;
+
+    public static string FormatDatabaseSelectionKey(string name, string? rawEngine)
+    {
+        var engine = ParseManifestEngine(rawEngine);
+        return engine is { } e ? $"{e.ToString().ToLowerInvariant()}:{name}" : name;
+    }
+
+    public static string FormatDatabaseDisplayLabel(string name, string? rawEngine)
+    {
+        var engine = ParseManifestEngine(rawEngine);
+        return engine switch
+        {
+            SqlEngine.Mysql => $"{name} (MySQL)",
+            SqlEngine.Mariadb => $"{name} (MariaDB)",
+            SqlEngine.Postgresql => $"{name} (PostgreSQL)",
+            SqlEngine.Mongodb => $"{name} (MongoDB)",
+            _ => string.IsNullOrWhiteSpace(rawEngine) ? name : $"{name} ({rawEngine.Trim()})"
+        };
+    }
+
+    public static (string Name, SqlEngine? Engine) ParseDatabaseSelectionKey(string rawKey)
+    {
+        if (!string.IsNullOrWhiteSpace(rawKey))
+        {
+            var colonIdx = rawKey.IndexOf(':');
+            if (colonIdx > 0 && Enum.TryParse<SqlEngine>(rawKey[..colonIdx], ignoreCase: true, out var parsedEngine))
+            {
+                return (rawKey[(colonIdx + 1)..], parsedEngine);
+            }
+        }
+
+        return (rawKey, null);
+    }
+
+    private static bool MatchesDatabaseSelection(HashSet<string> selection, string name, SqlEngine? engine)
+    {
+        if (engine is { } e && selection.Contains($"{e.ToString().ToLowerInvariant()}:{name}"))
+        {
+            return true;
+        }
+
+        return selection.Contains(name);
+    }
+
     public SiteRestoreService(
         DatabaseManager databaseManager,
         GlobalProcessManager processManager,
@@ -224,12 +272,17 @@ public sealed class SiteRestoreService
             .Where(a => allExistingDomains.Contains(a))
             .ToList();
 
-        var existingDbNames = _databaseManager.List()
-            .Select(db => db.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var existingDbs = _databaseManager.List();
         var conflictingDbs = manifest.Databases
-            .Where(db => existingDbNames.Contains(db.Name))
-            .Select(db => db.Name)
+            .Where(db =>
+            {
+                var manifestEngine = ParseManifestEngine(db.Engine);
+                return existingDbs.Any(existing =>
+                    (manifestEngine is null || existing.Engine == manifestEngine.Value)
+                    && string.Equals(existing.Name, db.Name, StringComparison.OrdinalIgnoreCase));
+            })
+            .Select(db => FormatDatabaseDisplayLabel(db.Name, db.Engine))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         return new SiteImportConflict(primaryConflict, allAliases, conflictingAliases, conflictingDbs);
@@ -259,16 +312,25 @@ public sealed class SiteRestoreService
         var currentDbs = _databaseManager.List()
             .Where(d => string.Equals(d.SiteId, site.Id, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        var currentDbNames = currentDbs.Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var backupDbNames = manifest.Databases.Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         foreach (var db in manifest.Databases)
         {
-            var action = currentDbNames.Contains(db.Name) ? DeltaItemAction.Replace : DeltaItemAction.Restore;
+            var manifestEngine = ParseManifestEngine(db.Engine);
+            var exists = currentDbs.Any(d =>
+                (manifestEngine is null || d.Engine == manifestEngine.Value)
+                && string.Equals(d.Name, db.Name, StringComparison.OrdinalIgnoreCase));
+            var action = exists ? DeltaItemAction.Replace : DeltaItemAction.Restore;
             dbItems.Add(new DeltaDatabaseItem(db.Name, db.Engine, action));
         }
-        foreach (var db in currentDbs.Where(d => !backupDbNames.Contains(d.Name)))
+        foreach (var db in currentDbs.Where(d => !manifest.Databases.Any(m =>
+            {
+                var manifestEngine = ParseManifestEngine(m.Engine);
+                return (manifestEngine is null || manifestEngine.Value == d.Engine)
+                       && string.Equals(m.Name, d.Name, StringComparison.OrdinalIgnoreCase);
+            })))
+        {
             dbItems.Add(new DeltaDatabaseItem(db.Name, db.Engine.ToString().ToLowerInvariant(), DeltaItemAction.Delete));
+        }
 
         // Processes and tasks — read directly from ZIP entries (no full extract)
         try
@@ -370,6 +432,7 @@ public sealed class SiteRestoreService
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        using var operationLease = BackgroundOperationTracker.Enter($"Restore {site.Domain}");
         var tempDir = Path.Combine(Path.GetTempPath(), $"stackroot-restore-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
 
@@ -387,6 +450,9 @@ public sealed class SiteRestoreService
                 ZipFile.ExtractToDirectory(zipPath, tempDir, overwriteFiles: true);
             }).ConfigureAwait(false);
 
+            string? activeFileRollbackPath = null;
+            try
+            {
             cancellationToken.ThrowIfCancellationRequested();
             if (options.RestoreFiles)
             {
@@ -404,28 +470,47 @@ public sealed class SiteRestoreService
                         else
                         {
                             var rollbackPath = site.Path + ".bak";
+                            if (Directory.Exists(rollbackPath))
+                            {
+                                DeleteDirectoryForce(rollbackPath);
+                            }
+
                             try
                             {
                                 if (Directory.Exists(site.Path))
+                                {
                                     Directory.Move(site.Path, rollbackPath);
+                                    activeFileRollbackPath = rollbackPath;
+                                }
+
                                 CopyDirectory(filesDir, site.Path);
                                 if (options.PreservePathsOnFileRestore is { Count: > 0 } preservePaths && Directory.Exists(rollbackPath))
                                 {
                                     foreach (var relativePath in preservePaths)
                                     {
-                                        var nativeRelative = relativePath.Replace('/', Path.DirectorySeparatorChar);
-                                        CopyPath(
-                                            Path.Combine(rollbackPath, nativeRelative),
-                                            Path.Combine(site.Path, nativeRelative));
+                                        if (!TryResolveContainedPath(rollbackPath, relativePath, out var preservedSrc)
+                                            || !TryResolveContainedPath(site.Path, relativePath, out var preservedDest))
+                                        {
+                                            continue;
+                                        }
+
+                                        CopyPath(preservedSrc, preservedDest);
                                     }
                                 }
-                                if (Directory.Exists(rollbackPath))
-                                    DeleteDirectoryForce(rollbackPath);
                             }
                             catch
                             {
-                                if (Directory.Exists(rollbackPath) && !Directory.Exists(site.Path))
-                                    Directory.Move(rollbackPath, site.Path);
+                                if (Directory.Exists(rollbackPath))
+                                {
+                                    try
+                                    {
+                                        if (Directory.Exists(site.Path))
+                                            DeleteDirectoryForce(site.Path);
+                                        Directory.Move(rollbackPath, site.Path);
+                                        activeFileRollbackPath = null;
+                                    }
+                                    catch { /* best-effort rollback */ }
+                                }
                                 throw;
                             }
                         }
@@ -437,9 +522,7 @@ public sealed class SiteRestoreService
             if (options.RestoreDatabases)
             {
                 var manifest = ReadManifestFromDir(tempDir);
-                var existingDbNames = _databaseManager.List()
-                    .Select(d => d.Name)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var existingDbs = _databaseManager.List();
 
                 // Build the per-DB selection filter (null = restore all)
                 var dbRestoreFilter = options.DatabaseNamesToRestore is not null
@@ -447,7 +530,8 @@ public sealed class SiteRestoreService
                     : null;
 
                 var databasesToRestore = manifest.Databases
-                    .Where(db => dbRestoreFilter is null || dbRestoreFilter.Contains(db.Name))
+                    .Where(db => dbRestoreFilter is null
+                                 || MatchesDatabaseSelection(dbRestoreFilter, db.Name, ParseManifestEngine(db.Engine)))
                     .ToList();
 
                 var rollbackDumps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -458,52 +542,58 @@ public sealed class SiteRestoreService
                     Directory.CreateDirectory(rollbackDir);
                     foreach (var db in databasesToRestore)
                     {
-                        if (!existingDbNames.Contains(db.Name)) continue;
+                        var targetEngine = ParseManifestEngine(db.Engine);
+                        var exists = existingDbs.Any(d =>
+                            (targetEngine is null || d.Engine == targetEngine.Value)
+                            && string.Equals(d.Name, db.Name, StringComparison.OrdinalIgnoreCase));
+                        if (!exists) continue;
                         try
                         {
-                            var dumpPath = await Task.Run(() => _databaseManager.Backup(db.Name, rollbackDir))
+                            var key = FormatDatabaseSelectionKey(db.Name, db.Engine);
+                            var dumpPath = await Task.Run(() => _databaseManager.Backup(db.Name, rollbackDir, targetEngine))
                                 .ConfigureAwait(false);
-                            rollbackDumps[db.Name] = dumpPath;
+                            rollbackDumps[key] = dumpPath;
                         }
                         catch { /* non-fatal: proceed without rollback for this DB */ }
                     }
                 }
 
-                var restoredDbs = new List<string>();
+                var restoredDbs = new List<(string Name, SqlEngine? Engine, string Key)>();
                 try
                 {
                     foreach (var db in databasesToRestore)
                     {
-                        var sqlFile = Path.Combine(tempDir, db.File.Replace('/', Path.DirectorySeparatorChar));
-                        if (!File.Exists(sqlFile)) continue;
+                        if (!TryResolveContainedPath(tempDir, db.File, out var sqlFile) || !File.Exists(sqlFile)) continue;
 
+                        var targetEngine = ParseManifestEngine(db.Engine);
+                        var key = FormatDatabaseSelectionKey(db.Name, db.Engine);
+                        restoredDbs.Add((db.Name, targetEngine, key));
                         progress?.Report($"Restoring database: {db.Name}…");
                         await Task.Run(() =>
                         {
-                            _databaseManager.RestoreBackup(sqlFile, db.Name, replaceExistingDatabase: true);
-                            _databaseManager.LinkToSite(db.Name, site.Id);
+                            _databaseManager.RestoreBackup(sqlFile, db.Name, replaceExistingDatabase: true, engineOverride: targetEngine);
+                            _databaseManager.LinkToSite(db.Name, site.Id, targetEngine);
                         }).ConfigureAwait(false);
-                        restoredDbs.Add(db.Name);
                     }
                 }
                 catch
                 {
                     if (!options.SkipDbSafetyCopy)
                     {
-                        foreach (var dbName in restoredDbs)
+                        foreach (var (dbName, dbEngine, key) in restoredDbs)
                         {
                             try
                             {
-                                if (rollbackDumps.TryGetValue(dbName, out var dumpPath))
+                                if (rollbackDumps.TryGetValue(key, out var dumpPath))
                                 {
                                     progress?.Report($"Rolling back database: {dbName}…");
                                     await Task.Run(() =>
-                                        _databaseManager.RestoreBackup(dumpPath, dbName, replaceExistingDatabase: true))
+                                        _databaseManager.RestoreBackup(dumpPath, dbName, replaceExistingDatabase: true, engineOverride: dbEngine))
                                         .ConfigureAwait(false);
                                 }
                                 else
                                 {
-                                    await Task.Run(() => _databaseManager.Delete(dbName, dropFromServer: true))
+                                    await Task.Run(() => _databaseManager.Delete(dbName, dropFromServer: true, engine: dbEngine))
                                         .ConfigureAwait(false);
                                 }
                             }
@@ -552,10 +642,11 @@ public sealed class SiteRestoreService
             // Apply user-selected deletions (items present in current site but not in backup)
             if (deletions is not null)
             {
-                foreach (var dbName in deletions.DatabaseNamesToDelete)
+                foreach (var rawDbKey in deletions.DatabaseNamesToDelete)
                 {
+                    var (dbName, dbEngine) = ParseDatabaseSelectionKey(rawDbKey);
                     progress?.Report($"Deleting database: {dbName}…");
-                    await Task.Run(() => _databaseManager.Delete(dbName, dropFromServer: true)).ConfigureAwait(false);
+                    await Task.Run(() => _databaseManager.Delete(dbName, dropFromServer: true, engine: dbEngine)).ConfigureAwait(false);
                 }
 
                 foreach (var processId in deletions.ProcessIdsToDelete)
@@ -565,7 +656,33 @@ public sealed class SiteRestoreService
                     await Task.Run(() => _taskScheduler.Delete(taskId)).ConfigureAwait(false);
             }
 
+            if (activeFileRollbackPath is not null && Directory.Exists(activeFileRollbackPath))
+            {
+                await Task.Run(() => { try { DeleteDirectoryForce(activeFileRollbackPath); } catch { } })
+                    .ConfigureAwait(false);
+                activeFileRollbackPath = null;
+            }
+
             progress?.Report("Done.");
+            }
+            catch
+            {
+                if (activeFileRollbackPath is not null && Directory.Exists(activeFileRollbackPath))
+                {
+                    await Task.Run(() =>
+                    {
+                        try
+                        {
+                            if (Directory.Exists(site.Path))
+                                DeleteDirectoryForce(site.Path);
+                            Directory.Move(activeFileRollbackPath, site.Path);
+                        }
+                        catch { /* best-effort rollback */ }
+                    }).ConfigureAwait(false);
+                }
+
+                throw;
+            }
         }
         finally
         {
@@ -581,6 +698,7 @@ public sealed class SiteRestoreService
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        using var operationLease = BackgroundOperationTracker.Enter("Import site backup");
         var tempDir = Path.Combine(Path.GetTempPath(), $"stackroot-import-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
 
@@ -666,20 +784,21 @@ public sealed class SiteRestoreService
                     foreach (var db in manifest.Databases)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        var sqlFile = Path.Combine(tempDir, db.File.Replace('/', Path.DirectorySeparatorChar));
-                        if (!File.Exists(sqlFile)) continue;
+                        if (!TryResolveContainedPath(tempDir, db.File, out var sqlFile) || !File.Exists(sqlFile)) continue;
 
+                        var targetEngine = ParseManifestEngine(db.Engine);
                         // Safety check: skip if already linked to another site
                         var existing = _databaseManager.List().FirstOrDefault(d =>
-                            string.Equals(d.Name, db.Name, StringComparison.OrdinalIgnoreCase));
+                            (targetEngine is null || d.Engine == targetEngine.Value)
+                            && string.Equals(d.Name, db.Name, StringComparison.OrdinalIgnoreCase));
                         if (existing?.SiteId is { Length: > 0 })
                             continue;
 
                         progress?.Report($"Importing database: {db.Name}…");
                         await Task.Run(() =>
                         {
-                            _databaseManager.RestoreBackup(sqlFile, db.Name, replaceExistingDatabase: false);
-                            _databaseManager.LinkToSite(db.Name, newSite.Id);
+                            _databaseManager.RestoreBackup(sqlFile, db.Name, replaceExistingDatabase: false, engineOverride: targetEngine);
+                            _databaseManager.LinkToSite(db.Name, newSite.Id, targetEngine);
                         }, cancellationToken).ConfigureAwait(false);
                     }
                 }
@@ -709,6 +828,15 @@ public sealed class SiteRestoreService
             }
             catch
             {
+                try
+                {
+                    foreach (var proc in _processManager.List(newSite.Id))
+                    {
+                        try { _processManager.Remove(proc.Id); } catch { }
+                    }
+                }
+                catch { }
+                try { _taskScheduler.DeleteBySiteId(newSite.Id); } catch { }
                 try { _siteManager.Delete(newSite.Id, deleteDatabases: true); } catch { }
                 throw;
             }
@@ -897,15 +1025,46 @@ public sealed class SiteRestoreService
             Databases: databases);
     }
 
+    private static bool TryResolveContainedPath(string rootDirectory, string? relativePath, out string resolvedPath)
+    {
+        resolvedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+        {
+            return false;
+        }
+
+        var rootFull = Path.GetFullPath(rootDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(
+            Path.Combine(rootDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!candidate.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        resolvedPath = candidate;
+        return true;
+    }
+
     private static void CopyDirectory(string source, string destination)
     {
         Directory.CreateDirectory(destination);
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.TopDirectoryOnly))
         {
-            var relative = Path.GetRelativePath(source, file);
-            var destFile = Path.Combine(destination, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
+            var attr = File.GetAttributes(file);
+            if ((attr & FileAttributes.ReparsePoint) != 0)
+                continue;
+            var destFile = Path.Combine(destination, Path.GetFileName(file));
             File.Copy(file, destFile, overwrite: true);
+        }
+
+        foreach (var subDir in Directory.EnumerateDirectories(source, "*", SearchOption.TopDirectoryOnly))
+        {
+            var attr = File.GetAttributes(subDir);
+            if ((attr & FileAttributes.ReparsePoint) != 0)
+                continue;
+            CopyDirectory(subDir, Path.Combine(destination, Path.GetFileName(subDir)));
         }
     }
 
@@ -922,21 +1081,33 @@ public sealed class SiteRestoreService
 
     private static void DeleteDirectoryForce(string path)
     {
-        foreach (var directory in Directory.EnumerateDirectories(path, "*", SearchOption.AllDirectories))
+        if (!Directory.Exists(path))
+            return;
+
+        var rootAttr = File.GetAttributes(path);
+        if ((rootAttr & FileAttributes.ReparsePoint) != 0)
         {
-            var attr = File.GetAttributes(directory);
-            if ((attr & FileAttributes.ReadOnly) != 0)
-                File.SetAttributes(directory, attr & ~FileAttributes.ReadOnly);
+            if ((rootAttr & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, rootAttr & ~FileAttributes.ReadOnly);
+            Directory.Delete(path, recursive: false);
+            return;
         }
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+
+        foreach (var subDir in Directory.EnumerateDirectories(path, "*", SearchOption.TopDirectoryOnly))
+        {
+            DeleteDirectoryForce(subDir);
+        }
+
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly))
         {
             var attr = File.GetAttributes(file);
             if ((attr & FileAttributes.ReadOnly) != 0)
                 File.SetAttributes(file, attr & ~FileAttributes.ReadOnly);
+            File.Delete(file);
         }
-        var rootAttr = File.GetAttributes(path);
+
         if ((rootAttr & FileAttributes.ReadOnly) != 0)
             File.SetAttributes(path, rootAttr & ~FileAttributes.ReadOnly);
-        Directory.Delete(path, recursive: true);
+        Directory.Delete(path, recursive: false);
     }
 }

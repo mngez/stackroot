@@ -180,7 +180,7 @@ public sealed class SiteManager
             {
                 foreach (var db in _databaseManager.List().Where(db => string.Equals(db.SiteId, id, StringComparison.OrdinalIgnoreCase)))
                 {
-                    _databaseManager.Delete(db.Name, dropFromServer: true);
+                    _databaseManager.Delete(db.Name, dropFromServer: true, engine: db.Engine);
                 }
             }
             else

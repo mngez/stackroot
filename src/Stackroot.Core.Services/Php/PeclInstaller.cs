@@ -300,10 +300,19 @@ public sealed class PeclInstaller
 
         using var process = new Process { StartInfo = psi };
         process.Start();
-        var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderr = await process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        return new PieRunResult(process.ExitCode, stdout, stderr);
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+        await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        return new PieRunResult(process.ExitCode, stdoutTask.Result, stderrTask.Result);
     }
 
     private static void AddPieRunnerExtension(List<string> args, string extDir, string extensionId)
@@ -345,7 +354,15 @@ public sealed class PeclInstaller
             return false;
         }
 
-        process.WaitForExit();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(10_000))
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            return false;
+        }
+
+        try { Task.WaitAll([stdoutTask, stderrTask], 500); } catch { }
         return process.ExitCode == 0;
     }
 

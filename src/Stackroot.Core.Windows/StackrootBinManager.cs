@@ -493,18 +493,7 @@ exit /b %ERRORLEVEL%
 
     private static void SetUserPath(string pathValue)
     {
-        var escaped = pathValue.Replace("'", "''");
-        var script = $"[Environment]::SetEnvironmentVariable('Path', '{escaped}', 'User')";
-        var psi = new ProcessStartInfo
-        {
-            FileName = "powershell",
-            Arguments = $"-NoProfile -ExecutionPolicy Bypass -Command \"{script}\"",
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        using var process = Process.Start(psi);
-        process?.WaitForExit(5000);
+        Environment.SetEnvironmentVariable("Path", pathValue, EnvironmentVariableTarget.User);
     }
 
     private void WriteShim(string fileName, string content)
@@ -512,7 +501,9 @@ exit /b %ERRORLEVEL%
         var path = Path.Combine(BinDirectory, fileName);
         _activeShims?.Add(path);
 
-        var normalizedContent = content.Replace("\n", Environment.NewLine);
+        var normalizedContent = content
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\n", Environment.NewLine, StringComparison.Ordinal);
         if (File.Exists(path) && File.ReadAllText(path, new UTF8Encoding(false)) == normalizedContent)
         {
             return;

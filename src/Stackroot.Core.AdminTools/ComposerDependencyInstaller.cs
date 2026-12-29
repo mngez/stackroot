@@ -47,9 +47,12 @@ internal static class ComposerDependencyInstaller
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start composer install.");
 
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(stdoutTask, stderrTask);
+        var stdout = stdoutTask.Result;
+        var stderr = stderrTask.Result;
 
         if (!File.Exists(autoloadPath))
         {
@@ -83,7 +86,7 @@ internal static class ComposerDependencyInstaller
             }
         }
 
-        foreach (var package in registry.List(PackageType.Php).OrderByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase))
+        foreach (var package in registry.List(PackageType.Php).OrderByDescending(p => p.Version, SemVerComparer.Instance))
         {
             var exe = ResolvePhpExeFromPath(package.InstallPath);
             if (exe is not null)

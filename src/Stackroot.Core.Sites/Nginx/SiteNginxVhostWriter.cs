@@ -116,7 +116,8 @@ public sealed class SiteNginxVhostWriter
             sb.AppendLine($"    ssl_certificate_key  {DevSslCertificateManager.NginxSslCertificateKeyRel};");
         }
 
-        sb.AppendLine($"    root {normalizedRoot};");
+        var escapedRoot = normalizedRoot.Replace("\"", "\\\"", StringComparison.Ordinal);
+        sb.AppendLine($"    root \"{escapedRoot}\";");
         sb.AppendLine("    index index.php index.html index.htm;");
         sb.AppendLine();
 

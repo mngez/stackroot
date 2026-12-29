@@ -1,10 +1,8 @@
 param(
     [Parameter(Position = 0)]
     [string]$Cmd = "dev",
-    [Parameter(Position = 1)]
-    [string]$Arg,
-    [Parameter(Position = 2)]
-    [string]$Flag
+    [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
+    [string[]]$Rest
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +27,7 @@ switch -Regex ($Cmd.ToLower()) {
         exit $LASTEXITCODE
     }
     "^(build|compile|sb)$" {
-        & "$r/scripts/build.ps1" @args
+        & "$r/scripts/build.ps1" @Rest
         exit $LASTEXITCODE
     }
     "^stop-workers$" {
@@ -37,6 +35,8 @@ switch -Regex ($Cmd.ToLower()) {
         exit $LASTEXITCODE
     }
     "^push$" {
+        $Arg = if ($Rest -and $Rest.Count -ge 1) { $Rest[0] } else { $null }
+        $Flag = if ($Rest -and $Rest.Count -ge 2) { $Rest[1] } else { $null }
         if ([string]::IsNullOrWhiteSpace($Arg)) {
             Write-Host "Usage: ./sr push {version} [+]"
             Write-Host "Example: ./sr push 0.2.6      # csproj must already match"

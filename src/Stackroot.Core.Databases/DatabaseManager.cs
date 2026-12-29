@@ -47,9 +47,11 @@ public sealed class DatabaseManager
         var normalizedSiteId = string.IsNullOrWhiteSpace(siteId) ? null : siteId.Trim();
         var settings = _settingsStore.Load();
         var registry = _registryStore.Load();
-        if (registry.Databases.Any(database => string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+        if (registry.Databases.Any(database =>
+                database.Engine == selectedEngine
+                && string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException($"Database '{normalizedName}' already exists.");
+            throw new InvalidOperationException($"Database '{normalizedName}' already exists on {selectedEngine}.");
         }
 
         CreateOnServer(settings, selectedEngine, normalizedName);
@@ -69,7 +71,7 @@ public sealed class DatabaseManager
         return record;
     }
 
-    public bool Delete(string name, bool dropFromServer = true)
+    public bool Delete(string name, bool dropFromServer = true, SqlEngine? engine = null)
     {
         var normalizedName = NormalizeName(name);
         if (string.IsNullOrWhiteSpace(normalizedName))
@@ -79,7 +81,8 @@ public sealed class DatabaseManager
 
         var registry = _registryStore.Load();
         var record = registry.Databases.FirstOrDefault(
-            database => string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase));
+            database => (engine is null || database.Engine == engine.Value)
+                        && string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase));
         if (record is null)
         {
             return false;
@@ -100,7 +103,8 @@ public sealed class DatabaseManager
         }
 
         registry.Databases.RemoveAll(
-            database => string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase));
+            database => database.Engine == record.Engine
+                        && string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase));
         _registryStore.Save(registry);
         return true;
     }
@@ -136,7 +140,7 @@ public sealed class DatabaseManager
         }
     }
 
-    public void LinkToSite(string databaseName, string siteId)
+    public void LinkToSite(string databaseName, string siteId, SqlEngine? engine = null)
     {
         if (string.IsNullOrWhiteSpace(databaseName) || string.IsNullOrWhiteSpace(siteId))
             return;
@@ -144,7 +148,8 @@ public sealed class DatabaseManager
         var registry = _registryStore.Load();
         for (var i = 0; i < registry.Databases.Count; i++)
         {
-            if (string.Equals(registry.Databases[i].Name, databaseName, StringComparison.OrdinalIgnoreCase))
+            if ((engine is null || registry.Databases[i].Engine == engine.Value)
+                && string.Equals(registry.Databases[i].Name, databaseName, StringComparison.OrdinalIgnoreCase))
             {
                 registry.Databases[i] = registry.Databases[i] with
                 {
@@ -157,7 +162,7 @@ public sealed class DatabaseManager
         }
     }
 
-    public string Backup(string name, string? destinationDirectory = null)
+    public string Backup(string name, string? destinationDirectory = null, SqlEngine? engine = null)
     {
         var normalizedName = NormalizeName(name);
         if (string.IsNullOrWhiteSpace(normalizedName))
@@ -167,7 +172,8 @@ public sealed class DatabaseManager
 
         var registry = _registryStore.Load();
         var record = registry.Databases.FirstOrDefault(
-            database => string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase));
+            database => (engine is null || database.Engine == engine.Value)
+                        && string.Equals(database.Name, normalizedName, StringComparison.OrdinalIgnoreCase));
         if (record is null)
         {
             throw new KeyNotFoundException($"Database '{normalizedName}' was not found.");
@@ -187,7 +193,9 @@ public sealed class DatabaseManager
         ExportToServer(settings, record.Engine, record.Name, backupPath);
 
         var now = DateTimeOffset.UtcNow.ToString("O");
-        registry.Databases.RemoveAll(database => string.Equals(database.Name, record.Name, StringComparison.OrdinalIgnoreCase));
+        registry.Databases.RemoveAll(database =>
+            database.Engine == record.Engine
+            && string.Equals(database.Name, record.Name, StringComparison.OrdinalIgnoreCase));
         registry.Databases.Add(record with
         {
             UpdatedAt = now,
@@ -207,7 +215,7 @@ public sealed class DatabaseManager
         return StackrootPathResolver.DatabaseBackupsDir(backupsRoot);
     }
 
-    public IReadOnlyList<DatabaseBackupInfo> ListBackups(string? databaseName = null)
+    public IReadOnlyList<DatabaseBackupInfo> ListBackups(string? databaseName = null, SqlEngine? engine = null)
     {
         var backupsDirectory = ResolveDatabaseBackupsDir();
 
@@ -240,17 +248,18 @@ public sealed class DatabaseManager
             {
                 var fileName = Path.GetFileName(path);
                 var info = new FileInfo(path);
-                ParseBackupFileName(fileName, out var dbName, out var engine);
+                ParseBackupFileName(fileName, out var dbName, out var parsedEngine);
                 return new DatabaseBackupInfo(
                     fileName,
                     path,
                     info.Length,
                     info.LastWriteTimeUtc,
                     dbName,
-                    engine);
+                    parsedEngine);
             })
-            .Where(backup => filter is null ||
-                             string.Equals(backup.DatabaseName, filter, StringComparison.OrdinalIgnoreCase))
+            .Where(backup => (filter is null ||
+                              string.Equals(backup.DatabaseName, filter, StringComparison.OrdinalIgnoreCase))
+                             && (engine is null || backup.Engine == engine.Value))
             .OrderByDescending(backup => backup.CreatedAt)
             .ToList();
     }
@@ -259,7 +268,8 @@ public sealed class DatabaseManager
         string backupPath,
         string? targetDatabaseName = null,
         bool replaceExistingDatabase = false,
-        bool disableForeignKeyChecks = false)
+        bool disableForeignKeyChecks = false,
+        SqlEngine? engineOverride = null)
     {
         if (ApplicationShutdownState.ShutdownRequested || ApplicationShutdownState.IsShuttingDown)
         {
@@ -279,22 +289,71 @@ public sealed class DatabaseManager
             throw new ArgumentException("Could not determine the target database name.", nameof(targetDatabaseName));
         }
 
-        var engine = parsedEngine ?? ResolveEngine(null);
+        var engine = engineOverride ?? parsedEngine ?? ResolveEngine(null);
         var settings = _settingsStore.Load();
         var registry = _registryStore.Load();
         var existsInRegistry = registry.Databases.Any(
-            db => string.Equals(db.Name, databaseName, StringComparison.OrdinalIgnoreCase));
+            db => db.Engine == engine
+                  && string.Equals(db.Name, databaseName, StringComparison.OrdinalIgnoreCase));
 
-        if (replaceExistingDatabase)
+        string? safetyBackupPath = null;
+        if (replaceExistingDatabase && existsInRegistry)
         {
-            ResetDatabaseOnServer(settings, engine, databaseName);
-        }
-        else if (!existsInRegistry)
-        {
-            CreateOnServer(settings, engine, databaseName);
+            var safetyExt = engine == SqlEngine.Mongodb ? ".archive" : ".sql";
+            var safetyTempCandidate = Path.Combine(
+                Path.GetTempPath(),
+                $"stackroot-db-rollback-{databaseName}-{Guid.NewGuid():N}{safetyExt}");
+            try
+            {
+                ExportToServer(settings, engine, databaseName, safetyTempCandidate);
+                if (File.Exists(safetyTempCandidate) && new FileInfo(safetyTempCandidate).Length > 0)
+                {
+                    safetyBackupPath = safetyTempCandidate;
+                }
+            }
+            catch
+            {
+                // Best-effort pre-drop snapshot; proceed with requested restore if export wasn't possible.
+            }
         }
 
-        ImportToServer(settings, engine, databaseName, backupPath, disableForeignKeyChecks);
+        try
+        {
+            if (replaceExistingDatabase)
+            {
+                ResetDatabaseOnServer(settings, engine, databaseName);
+            }
+            else if (!existsInRegistry)
+            {
+                CreateOnServer(settings, engine, databaseName);
+            }
+
+            ImportToServer(settings, engine, databaseName, backupPath, disableForeignKeyChecks);
+        }
+        catch
+        {
+            if (safetyBackupPath is not null && File.Exists(safetyBackupPath))
+            {
+                try
+                {
+                    ResetDatabaseOnServer(settings, engine, databaseName);
+                    ImportToServer(settings, engine, databaseName, safetyBackupPath, disableForeignKeyChecks: true);
+                }
+                catch
+                {
+                    // Keep original import exception visible.
+                }
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (safetyBackupPath is not null)
+            {
+                try { if (File.Exists(safetyBackupPath)) File.Delete(safetyBackupPath); } catch { }
+            }
+        }
 
         var now = DateTimeOffset.UtcNow.ToString("O");
         if (!existsInRegistry)
@@ -311,9 +370,11 @@ public sealed class DatabaseManager
         else
         {
             var record = registry.Databases.First(
-                db => string.Equals(db.Name, databaseName, StringComparison.OrdinalIgnoreCase));
+                db => db.Engine == engine
+                      && string.Equals(db.Name, databaseName, StringComparison.OrdinalIgnoreCase));
             registry.Databases.RemoveAll(
-                db => string.Equals(db.Name, databaseName, StringComparison.OrdinalIgnoreCase));
+                db => db.Engine == engine
+                      && string.Equals(db.Name, databaseName, StringComparison.OrdinalIgnoreCase));
             registry.Databases.Add(record with
             {
                 UpdatedAt = now,

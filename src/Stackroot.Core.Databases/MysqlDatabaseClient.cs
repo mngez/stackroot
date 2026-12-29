@@ -59,7 +59,7 @@ public static class MysqlDatabaseClient
             serviceSettings,
             creds.Username,
             creds.Password,
-            $"CREATE DATABASE IF NOT EXISTS {validatedName} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+            $"CREATE DATABASE IF NOT EXISTS `{validatedName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
             $"Failed to create database '{validatedName}' on {engine}");
     }
 

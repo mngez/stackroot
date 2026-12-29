@@ -26,14 +26,14 @@ public sealed class ComposerManager
     private PackageEntry? ResolveCatalogEntry()
     {
         return _catalog.List(PackageType.Composer)
-            .OrderByDescending(e => e.Version, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(e => e.Version, SemVerComparer.Instance)
             .FirstOrDefault();
     }
 
     private InstalledPackage? ResolveInstalled()
     {
         return _registry.List(PackageType.Composer)
-            .OrderByDescending(p => p.Version, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(p => p.Version, SemVerComparer.Instance)
             .FirstOrDefault();
     }
 

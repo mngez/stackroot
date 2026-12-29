@@ -201,18 +201,31 @@ public sealed class AppUpdateCoordinator : IDisposable
 
     private async Task<string> EnsureInstallerDownloadedAsync(AppReleaseInfo release)
     {
-        if (!string.IsNullOrWhiteSpace(_downloadedInstallerPath) && File.Exists(_downloadedInstallerPath))
+        if (!string.IsNullOrWhiteSpace(_downloadedInstallerPath)
+            && GitHubAppReleaseClient.IsValidInstallerFile(_downloadedInstallerPath, release.ExpectedSha256))
         {
             return _downloadedInstallerPath;
         }
 
-        var directory = Path.Combine(Path.GetTempPath(), "Stackroot", "updates");
+        var directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Stackroot",
+            "updates");
         var installerPath = Path.Combine(directory, $"Stackroot-Setup-{release.Version}.exe");
-        if (File.Exists(installerPath) && new FileInfo(installerPath).Length > 0)
+        if (GitHubAppReleaseClient.IsValidInstallerFile(installerPath, release.ExpectedSha256))
         {
             _downloadedInstallerPath = installerPath;
             return installerPath;
         }
+
+        try
+        {
+            if (File.Exists(installerPath))
+            {
+                File.Delete(installerPath);
+            }
+        }
+        catch { }
 
         var progress = new Progress<double>(value =>
         {
@@ -221,12 +234,12 @@ public sealed class AppUpdateCoordinator : IDisposable
         });
 
         await _releaseClient
-            .DownloadInstallerAsync(release.InstallerDownloadUrl, installerPath, progress)
+            .DownloadInstallerAsync(release.InstallerDownloadUrl, installerPath, progress, release.ExpectedSha256)
             .ConfigureAwait(false);
 
-        if (!File.Exists(installerPath) || new FileInfo(installerPath).Length == 0)
+        if (!GitHubAppReleaseClient.IsValidInstallerFile(installerPath, release.ExpectedSha256))
         {
-            throw new InvalidOperationException("Downloaded installer is missing or empty.");
+            throw new InvalidOperationException("Downloaded installer is missing, incomplete, or failed checksum verification.");
         }
 
         _downloadedInstallerPath = installerPath;
@@ -235,17 +248,23 @@ public sealed class AppUpdateCoordinator : IDisposable
 
     private void RunOnUi(Action action)
     {
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
         if (_dispatcher.CheckAccess())
         {
             action();
             return;
         }
 
-        _dispatcher.Invoke(action);
+        _dispatcher.BeginInvoke(action);
     }
 
     public void Dispose()
     {
+        _deferredStartup.Completed -= OnDeferredStartupCompleted;
         _periodicTimer?.Dispose();
         _periodicTimer = null;
     }

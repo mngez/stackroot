@@ -74,7 +74,14 @@ public sealed class ShellViewModel : ViewModelBase
         BottomNavigationItems = new ObservableCollection<NavigationItem>();
         PopulateNavigationItems();
 
-        LocalizationManager.LanguageChanged += (s, e) => PopulateNavigationItems();
+        LocalizationManager.LanguageChanged += (s, e) =>
+        {
+            PopulateNavigationItems();
+            if (_services.GetService<SiteManager>() is { } siteManager)
+            {
+                try { RefreshSiteNavFromStore(siteManager); } catch { }
+            }
+        };
 
         NavigateTo("dashboard");
         runtimeStateService.StartBackgroundPolling();

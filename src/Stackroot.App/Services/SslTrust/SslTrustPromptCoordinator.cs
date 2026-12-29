@@ -200,12 +200,17 @@ public sealed class SslTrustPromptCoordinator
 
     private void RunOnUi(Action action)
     {
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
         if (_dispatcher.CheckAccess())
         {
             action();
             return;
         }
 
-        _dispatcher.Invoke(action);
+        _dispatcher.BeginInvoke(action);
     }
 }

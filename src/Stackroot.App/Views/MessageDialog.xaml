@@ -105,7 +105,7 @@
                 CornerRadius="8">
             <Border.Style>
                 <Style TargetType="Border">
-                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Setter Property="Visibility" Value="Visible" />
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding Details}" Value="{x:Null}">
                             <Setter Property="Visibility" Value="Collapsed" />

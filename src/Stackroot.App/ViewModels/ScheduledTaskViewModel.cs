@@ -24,8 +24,8 @@ public sealed class ScheduledTaskRowViewModel : ViewModelBase
     public bool ShowSiteLabel { get; }
 
     public string CronDescription => Scheduling.CronParser.Describe(Model.CronExpression);
-    public string LastRunDisplay => Model.LastRunAt is not null
-        ? DateTime.Parse(Model.LastRunAt).ToLocalTime().ToString("g")
+    public string LastRunDisplay => Model.LastRunAt is not null && DateTimeOffset.TryParse(Model.LastRunAt, out var parsedLastRun)
+        ? parsedLastRun.LocalDateTime.ToString("g")
         : "Never";
     public string StatusDisplay => Model.IsEnabled ? "Active" : "Paused";
     public string StatusColor => Model.IsEnabled ? "#8FD6B6" : "#91A0B5";
@@ -68,13 +68,36 @@ public sealed class ScheduledTaskRowViewModel : ViewModelBase
 
     private async void Run()
     {
-        IsRunning = true;
-        await _host.RunNowAndWaitAsync(Id);
-        await System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
+        if (IsRunning)
         {
-            IsRunning = false;
-            _host.ReloadTasks();
-        });
+            return;
+        }
+
+        IsRunning = true;
+        try
+        {
+            await _host.RunNowAndWaitAsync(Id);
+        }
+        catch
+        {
+            // Execution errors are persisted on the task model by TaskSchedulerService.
+        }
+        finally
+        {
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is not null && !dispatcher.HasShutdownStarted)
+            {
+                await dispatcher.BeginInvoke(() =>
+                {
+                    IsRunning = false;
+                    _host.ReloadTasks();
+                });
+            }
+            else
+            {
+                IsRunning = false;
+            }
+        }
     }
 
     private void ConfirmDelete()
@@ -108,13 +131,12 @@ public sealed class ScheduledTaskRowViewModel : ViewModelBase
     {
         if (string.IsNullOrWhiteSpace(Model.LastLogPath) || !System.IO.File.Exists(Model.LastLogPath))
         {
-            System.Windows.MessageBox.Show(
+            StackrootDialogs.ShowInfo(
+                Application.Current?.MainWindow,
+                Model.Label,
                 Model.CaptureLog
                     ? "No log file yet — run the task first."
-                    : "Log capture is disabled for this task. Enable 'Capture output' when editing.",
-                Model.Label,
-                System.Windows.MessageBoxButton.OK,
-                System.Windows.MessageBoxImage.Information);
+                    : "Log capture is disabled for this task. Enable 'Capture output' when editing.");
             return;
         }
 
@@ -122,14 +144,16 @@ public sealed class ScheduledTaskRowViewModel : ViewModelBase
     }
 }
 
-public sealed class ScheduledTaskViewModel : ViewModelBase, IScheduledTaskRowHost
+public sealed class ScheduledTaskViewModel : ViewModelBase, IScheduledTaskRowHost, IDisposable
 {
     private readonly Scheduling.TaskSchedulerService _scheduler;
     private readonly SiteManager _siteManager;
     private readonly Stackroot.App.Services.SessionActivityReporter _activity;
     private readonly Stackroot.Core.Settings.SettingsStore _settingsStore;
+    private readonly EventHandler _taskExecutedHandler;
     private string? _siteFilter = string.Empty;
     private bool _suppressSiteFilterRefresh;
+    private bool _disposed;
 
     public ObservableCollection<ScheduledTaskRowViewModel> Tasks { get; } = [];
     public ObservableCollection<SiteFilterOptionViewModel> SiteFilterOptions { get; } = [];
@@ -162,17 +186,29 @@ public sealed class ScheduledTaskViewModel : ViewModelBase, IScheduledTaskRowHos
         _activity = activity;
         _settingsStore = settingsStore;
 
-        _scheduler.TaskExecuted += (_, _) =>
+        _taskExecutedHandler = (_, _) =>
         {
             var d = System.Windows.Application.Current?.Dispatcher;
             if (d is not null && !d.HasShutdownStarted)
                 d.BeginInvoke(() => { Load(); _activity.LogInfo("Scheduler", "Scheduled task completed."); });
         };
+        _scheduler.TaskExecuted += _taskExecutedHandler;
 
         AddCommand = new RelayCommand(_ => OpenDialog());
         EditCommand = new RelayCommand(row => Edit(row as ScheduledTaskRowViewModel));
         RefreshCommand = new RelayCommand(_ => Load());
         Load();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _scheduler.TaskExecuted -= _taskExecutedHandler;
     }
 
     public void Load()

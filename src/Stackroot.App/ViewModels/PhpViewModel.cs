@@ -8,6 +8,7 @@ using System.Windows.Data;
 
 using Stackroot.App.Commands;
 using Stackroot.App.Helpers;
+using Stackroot.App.Localization;
 using Stackroot.App.Views;
 
 using Stackroot.Core.Abstractions;
@@ -166,7 +167,7 @@ public sealed class PhpViewModel : ViewModelBase
 
 
 
-        _phpInstallQueueView = CollectionViewSource.GetDefaultView(_installTracker.Items);
+        _phpInstallQueueView = new ListCollectionView(_installTracker.Items);
 
         _phpInstallQueueView.Filter = obj =>
 
@@ -214,6 +215,8 @@ public sealed class PhpViewModel : ViewModelBase
 
         DismissStatusMessageCommand = new RelayCommand(_ => StatusMessage = string.Empty);
 
+        LocalizationManager.LanguageChanged += (_, _) => LoadCatalogPackages();
+
         LoadCatalogPackages();
 
         _ = RefreshAsync();
@@ -224,7 +227,7 @@ public sealed class PhpViewModel : ViewModelBase
 
     public ObservableCollection<PhpVersionRowViewModel> InstalledVersions { get; }
 
-    public ObservableCollection<PackageEntry> CatalogPhpPackages { get; }
+    public ObservableCollection<PhpCatalogOption> CatalogPhpPackages { get; }
 
     public ICollectionView PhpInstallQueue => _phpInstallQueueView;
 
@@ -317,6 +320,8 @@ public sealed class PhpViewModel : ViewModelBase
     private bool CanInstallSelected() =>
 
         !string.IsNullOrWhiteSpace(SelectedCatalogPackageId)
+
+        && !string.Equals(SelectedCatalogPackageId, PhpCatalogOption.OlderVersionsSeparatorId, StringComparison.Ordinal)
 
         && !IsPackageInstalling(SelectedCatalogPackageId)
 
@@ -439,39 +444,32 @@ public sealed class PhpViewModel : ViewModelBase
 
 
     private void LoadCatalogPackages()
-
     {
-
+        var selected = SelectedCatalogPackageId;
         CatalogPhpPackages.Clear();
 
-        var phpPackages = _catalogStore.List(PackageType.Php)
-
-            .OrderBy(p => p.Deprecated == true)
-
-            .ThenByDescending(p => PhpSeriesFallback.TryParseVersion(p.Version) ?? new Version(0, 0))
-
-            .ToList();
-
-
-
-        foreach (var package in phpPackages)
-
+        var (current, older) = PhpCatalogList.Split(_catalogStore.List(PackageType.Php));
+        foreach (var package in current)
         {
-
-            CatalogPhpPackages.Add(package);
-
+            CatalogPhpPackages.Add(PhpCatalogOption.FromPackage(package));
         }
 
-
-
-        if (string.IsNullOrWhiteSpace(SelectedCatalogPackageId) && CatalogPhpPackages.Count > 0)
-
+        if (older.Count > 0)
         {
-
-            SelectedCatalogPackageId = CatalogPhpPackages[0].Id;
-
+            CatalogPhpPackages.Add(PhpCatalogOption.OlderVersionsSeparator);
+            foreach (var package in older)
+            {
+                CatalogPhpPackages.Add(PhpCatalogOption.FromPackage(package));
+            }
         }
 
+        var stillListed = !string.IsNullOrWhiteSpace(selected)
+            && CatalogPhpPackages.Any(option =>
+                !option.IsSeparator
+                && string.Equals(option.Id, selected, StringComparison.OrdinalIgnoreCase));
+        SelectedCatalogPackageId = stillListed
+            ? selected
+            : CatalogPhpPackages.FirstOrDefault(option => !option.IsSeparator)?.Id ?? string.Empty;
     }
 
 
@@ -635,6 +633,7 @@ public sealed class PhpViewModel : ViewModelBase
 
                 _refreshAgain = false;
 
+                LoadCatalogPackages();
                 await SyncInstalledVersionsAsync();
 
                 StatusMessage = InstalledVersions.Count == 0

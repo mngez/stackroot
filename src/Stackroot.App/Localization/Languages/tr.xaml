@@ -100,6 +100,7 @@
         <!-- ── Sites ── -->
         <sys:String x:Key="Loc.Sites.Title">Web Alan Adları</sys:String>
         <sys:String x:Key="Loc.Sites.Subtitle">Duruma göre gruplandırılmış yerel geliştirme alan adları</sys:String>
+        <sys:String x:Key="Loc.Sites.Loading">Siteler yükleniyor…</sys:String>
         <sys:String x:Key="Loc.Sites.RestoreFromBackup">Yedekten geri yükle</sys:String>
         <sys:String x:Key="Loc.Sites.AddDomain">Alan adı ekle</sys:String>
         <sys:String x:Key="Loc.Sites.WwwRoot">WWW kök dizini</sys:String>
@@ -287,6 +288,7 @@
         <sys:String x:Key="Loc.Php.ImportProfile">Profili içe aktar</sys:String>
         <sys:String x:Key="Loc.Php.InstallingVersions">PHP sürümleri yükleniyor</sys:String>
         <sys:String x:Key="Loc.Php.InstallingHint">Yüklemeler arka planda çalışır. Yukarıdaki listeden başka bir sürümü sıraya ekleyebilirsiniz.</sys:String>
+        <sys:String x:Key="Loc.Php.OlderVersions">-- eski sürümler --</sys:String>
     
         <!-- ── Node ── -->
         <sys:String x:Key="Loc.Node.Title">Node</sys:String>

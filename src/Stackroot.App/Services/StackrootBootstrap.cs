@@ -36,6 +36,13 @@ public static class StackrootBootstrap
         var repoRoot = ResolveRepoRoot();
         var primaryBootstrapResources = Path.Combine(repoRoot, "resources");
         EnsureBootstrapResourcesSeeded(repoRoot, primaryBootstrapResources);
+        // The PHP screen is created with the window, before background startup
+        // copies a newer catalog. Sync it here so the new list is what loads.
+        var userResources = StackrootPathResolver.Resolve().ResourcesRoot;
+        foreach (var source in ResolveBootstrapResourceSources(repoRoot))
+        {
+            PackageInstaller.SyncBundledPackageFiles(source, userResources);
+        }
 
         services.AddSingleton(_ => StackrootPathResolver.Resolve());
 
@@ -627,7 +634,7 @@ public static class StackrootBootstrap
                 Path.Combine(AppContext.BaseDirectory, "resources", "packages")
             };
 
-        foreach (var name in new[] { "catalog.json", "php-extensions.json", "pie.phar", "cacert.pem" })
+        foreach (var name in new[] { "catalog.json", "php-extensions.json", "laravel-options.json", "pie.phar", "cacert.pem" })
         {
             var destination = Path.Combine(destinationPackages, name);
             if (!ShouldSeedResource(destination, name))

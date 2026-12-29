@@ -304,9 +304,10 @@ public sealed class SiteCommandRunner
         {
             var stdoutBuilder = new StringBuilder();
             var stderrBuilder = new StringBuilder();
+            var writeSync = new object();
 
-            var stdoutTask = Task.Run(() => PumpStream(process.StandardOutput, logWriter, stdoutBuilder));
-            var stderrTask = Task.Run(() => PumpStream(process.StandardError, logWriter, stderrBuilder));
+            var stdoutTask = Task.Run(() => PumpStream(process.StandardOutput, logWriter, stdoutBuilder, writeSync));
+            var stderrTask = Task.Run(() => PumpStream(process.StandardError, logWriter, stderrBuilder, writeSync));
 
             while (!process.HasExited)
             {
@@ -345,7 +346,14 @@ public sealed class SiteCommandRunner
 
     private static void WaitForPumpTasks(Task stdoutTask, Task stderrTask, TimeSpan timeout)
     {
-        Task.WaitAny(stdoutTask, stderrTask, Task.Delay(timeout));
+        try
+        {
+            Task.WaitAll([stdoutTask, stderrTask], timeout);
+        }
+        catch
+        {
+            // Best effort drain before closing log stream.
+        }
     }
 
     private static void TryKillProcessTree(Process process)
@@ -369,12 +377,25 @@ public sealed class SiteCommandRunner
         return string.IsNullOrWhiteSpace(text) ? message : $"{text}{Environment.NewLine}{message}";
     }
 
-    private static void PumpStream(StreamReader reader, StreamWriter logWriter, StringBuilder capture)
+    private static void PumpStream(StreamReader reader, StreamWriter logWriter, StringBuilder capture, object writeSync)
     {
         var buffer = new char[4096];
         while (true)
         {
-            var read = reader.Read(buffer, 0, buffer.Length);
+            int read;
+            try
+            {
+                read = reader.Read(buffer, 0, buffer.Length);
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (IOException)
+            {
+                break;
+            }
+
             if (read <= 0)
             {
                 break;
@@ -382,7 +403,17 @@ public sealed class SiteCommandRunner
 
             var chunk = new string(buffer, 0, read);
             capture.Append(chunk);
-            logWriter.Write(chunk);
+            lock (writeSync)
+            {
+                try
+                {
+                    logWriter.Write(chunk);
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+            }
         }
     }
 

@@ -286,7 +286,8 @@ public sealed class HostsFileEditor
         var end = text.IndexOf(EndMarker, start, StringComparison.Ordinal);
         if (end < 0)
         {
-            return text[..start];
+            // Never truncate user hosts entries below a damaged begin marker without a matching end marker.
+            return text;
         }
 
         var endExclusive = end + EndMarker.Length;

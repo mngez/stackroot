@@ -154,25 +154,25 @@
                                             MinHeight="26"
                                             VerticalAlignment="Center"
                                             Command="{Binding DataContext.OpenRowEnvCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding Name}" />
+                                            CommandParameter="{Binding}" />
                                     <Button Content="{DynamicResource Loc.Common.Backups}"
                                             Margin="0,0,6,0"
                                             Padding="8,3"
                                             MinHeight="26"
                                             VerticalAlignment="Center"
                                             Command="{Binding DataContext.OpenRowBackupsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding Name}" />
+                                            CommandParameter="{Binding}" />
                                     <Button Content="{DynamicResource Loc.Databases.Backup}"
                                             Margin="0,0,6,0"
                                             Padding="8,3"
                                             MinHeight="26"
                                             VerticalAlignment="Center"
                                             Command="{Binding DataContext.BackupCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding Name}" />
+                                            CommandParameter="{Binding}" />
                                     <controls:OverflowMenuButton Margin="0,0,0,0"
                                                                  DangerLabel="{DynamicResource Loc.Common.Delete}"
                                                                  DangerCommand="{Binding DataContext.DeleteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                                 DangerCommandParameter="{Binding Name}"
+                                                                 DangerCommandParameter="{Binding}"
                                                                  ButtonWidth="30"
                                                                  ButtonHeight="26" />
                                 </StackPanel>

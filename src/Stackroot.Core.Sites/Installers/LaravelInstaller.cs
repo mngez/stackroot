@@ -226,16 +226,65 @@ public sealed class LaravelSiteInstaller : ISiteInstaller
                 return "No .env file found — skipping DB configuration.";
         }
 
-        var creds = engine == SqlEngine.Mariadb ? settings.Databases.Mariadb : settings.Databases.Mysql;
+        var isPostgres = engine == SqlEngine.Postgresql;
+        var creds = engine switch
+        {
+            SqlEngine.Postgresql => settings.Databases.Postgresql,
+            SqlEngine.Mariadb => settings.Databases.Mariadb,
+            _ => settings.Databases.Mysql
+        };
+        var serviceId = engine switch
+        {
+            SqlEngine.Postgresql => ServiceId.Postgresql,
+            SqlEngine.Mariadb => ServiceId.Mariadb,
+            _ => ServiceId.Mysql
+        };
+        var defaultPort = isPostgres ? 5432 : 3306;
+        var dbHost = "127.0.0.1";
+        var dbPort = defaultPort;
+        if (settings.Services.TryGetValue(serviceId, out var svcSettings))
+        {
+            if (!string.IsNullOrWhiteSpace(svcSettings.Host) && svcSettings.Host != "0.0.0.0")
+            {
+                dbHost = svcSettings.Host.Trim();
+            }
+            if (svcSettings.Port > 0)
+            {
+                dbPort = svcSettings.Port;
+            }
+        }
+
         var lines = File.ReadAllLines(envPath).ToList();
-        ReplaceOrAppend(lines, "DB_CONNECTION", "mysql");
-        ReplaceOrAppend(lines, "DB_HOST", "127.0.0.1");
-        ReplaceOrAppend(lines, "DB_PORT", "3306");
-        ReplaceOrAppend(lines, "DB_DATABASE", dbName);
-        ReplaceOrAppend(lines, "DB_USERNAME", creds.Username);
-        ReplaceOrAppend(lines, "DB_PASSWORD", creds.Password);
+        ReplaceOrAppend(lines, "DB_CONNECTION", isPostgres ? "pgsql" : "mysql");
+        ReplaceOrAppend(lines, "DB_HOST", FormatEnvValue(dbHost));
+        ReplaceOrAppend(lines, "DB_PORT", dbPort.ToString());
+        ReplaceOrAppend(lines, "DB_DATABASE", FormatEnvValue(dbName));
+        ReplaceOrAppend(lines, "DB_USERNAME", FormatEnvValue(creds.Username));
+        ReplaceOrAppend(lines, "DB_PASSWORD", FormatEnvValue(creds.Password));
         File.WriteAllLines(envPath, lines);
         return null;
+    }
+
+    private static string FormatEnvValue(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var needsQuotes = value.Any(static c => char.IsWhiteSpace(c) || c is '#' or '"' or '\'' or '$' or '\\');
+        if (!needsQuotes)
+        {
+            return value;
+        }
+
+        var escaped = value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("$", "\\$", StringComparison.Ordinal)
+            .Replace("\r", "", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal);
+        return $"\"{escaped}\"";
     }
 
     private static void ReplaceOrAppend(List<string> lines, string key, string value)
@@ -338,7 +387,7 @@ public sealed class LaravelSiteInstaller : ISiteInstaller
         }
 
         foreach (var pkg in _registry.List(PackageType.Php)
-                     .OrderByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase))
+                     .OrderByDescending(p => p.Version, SemVerComparer.Instance))
         {
             var exe = FindPhpExe(pkg.InstallPath);
             if (exe is not null) return exe;

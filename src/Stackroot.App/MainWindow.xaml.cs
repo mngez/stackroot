@@ -115,6 +115,16 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnNavigationItemKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key is System.Windows.Input.Key.Enter or System.Windows.Input.Key.Space
+            && sender is System.Windows.Controls.ListBoxItem { DataContext: NavigationItem nav })
+        {
+            nav.Command.Execute(null);
+            e.Handled = true;
+        }
+    }
+
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         WindowsTheme.ApplyDarkTitleBar(this);

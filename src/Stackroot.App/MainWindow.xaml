@@ -39,6 +39,8 @@
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
                             <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnNavigationItemPreviewMouseDown" />
+                            <EventSetter Event="KeyDown" Handler="OnNavigationItemKeyDown" />
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
                             <Setter Property="Padding" Value="10,8" />
                             <Setter Property="Margin" Value="0,2,0,2" />
                             <Setter Property="Background" Value="Transparent" />
@@ -93,6 +95,8 @@
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
                             <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnNavigationItemPreviewMouseDown" />
+                            <EventSetter Event="KeyDown" Handler="OnNavigationItemKeyDown" />
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
                             <Setter Property="Padding" Value="10,8" />
                             <Setter Property="Margin" Value="0,2,0,2" />
                             <Setter Property="Background" Value="Transparent" />

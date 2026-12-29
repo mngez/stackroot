@@ -34,6 +34,7 @@ public sealed class RuntimeMetricsService : IDisposable
     private System.Threading.Timer? _headerRamTimer;
     private string _lastNotifiedSummaryText = string.Empty;
     private int _headerUiNotifyScheduled;
+    private int _forceNextUiNotify;
 
     public RuntimeMetricsService(
         ServiceManager serviceManager,
@@ -137,11 +138,7 @@ public sealed class RuntimeMetricsService : IDisposable
 
         if (!wasEnabled)
         {
-            _ = Task.Factory.StartNew(
-                PrimeHeaderCpuBaseline,
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default);
+            _ = Task.Run(PrimeHeaderCpuBaseline);
             _ = RefreshHeaderRamAsync();
         }
     }
@@ -239,11 +236,7 @@ public sealed class RuntimeMetricsService : IDisposable
 
         try
         {
-            var cpuSampled = await Task.Factory.StartNew(
-                SampleHeaderCpuOnly,
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default).ConfigureAwait(false);
+            var cpuSampled = await Task.Run(SampleHeaderCpuOnly).ConfigureAwait(false);
 
             string summaryText;
             lock (_sync)
@@ -264,34 +257,52 @@ public sealed class RuntimeMetricsService : IDisposable
 
             NotifySnapshotUpdated(summaryText);
         }
+        catch
+        {
+            // Best-effort background header metrics sampling.
+        }
         finally
         {
             Interlocked.Exchange(ref _headerRefreshInFlight, 0);
         }
     }
 
+    private int _headerRamRefreshInFlight;
+
     private async Task RefreshHeaderRamAsync()
     {
-        var memoryMb = await Task.Factory.StartNew(
-            SampleHeaderRamOnly,
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default).ConfigureAwait(false);
-
-        string summaryText;
-        lock (_sync)
+        if (Interlocked.CompareExchange(ref _headerRamRefreshInFlight, 1, 0) != 0)
         {
-            TotalMemoryMb = memoryMb;
-            summaryText = FormatHeaderSummary(TotalMemoryMb, TotalCpuPercent);
-            if (string.Equals(SummaryText, summaryText, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            SummaryText = summaryText;
+            return;
         }
 
-        NotifySnapshotUpdated(summaryText);
+        try
+        {
+            var memoryMb = await Task.Run(SampleHeaderRamOnly).ConfigureAwait(false);
+
+            string summaryText;
+            lock (_sync)
+            {
+                TotalMemoryMb = memoryMb;
+                summaryText = FormatHeaderSummary(TotalMemoryMb, TotalCpuPercent);
+                if (string.Equals(SummaryText, summaryText, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                SummaryText = summaryText;
+            }
+
+            NotifySnapshotUpdated(summaryText);
+        }
+        catch
+        {
+            // Best-effort background RAM metrics sampling.
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _headerRamRefreshInFlight, 0);
+        }
     }
 
     private async Task RefreshFullSnapshotAsync(bool measureCpu)
@@ -303,11 +314,7 @@ public sealed class RuntimeMetricsService : IDisposable
 
         try
         {
-            var snapshot = await Task.Factory.StartNew(
-                () => SampleFullSnapshot(measureCpu),
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default).ConfigureAwait(false);
+            var snapshot = await Task.Run(() => SampleFullSnapshot(measureCpu)).ConfigureAwait(false);
 
             lock (_sync)
             {
@@ -327,7 +334,11 @@ public sealed class RuntimeMetricsService : IDisposable
                 SummaryText = FormatHeaderSummary(TotalMemoryMb, TotalCpuPercent);
             }
 
-            NotifySnapshotUpdated(SummaryText);
+            NotifySnapshotUpdated(SummaryText, forceNotify: true);
+        }
+        catch
+        {
+            // Best-effort full metrics snapshot.
         }
         finally
         {
@@ -382,21 +393,31 @@ public sealed class RuntimeMetricsService : IDisposable
             Environment.ProcessId,
             measureCpu);
 
-    private void NotifySnapshotUpdated(string summaryText)
+    private void NotifySnapshotUpdated(string summaryText, bool forceNotify = false)
     {
-        if (string.Equals(_lastNotifiedSummaryText, summaryText, StringComparison.Ordinal))
+        if (!forceNotify && string.Equals(_lastNotifiedSummaryText, summaryText, StringComparison.Ordinal))
         {
             return;
         }
 
         if (Interlocked.CompareExchange(ref _headerUiNotifyScheduled, 1, 0) != 0)
         {
+            if (forceNotify)
+            {
+                Volatile.Write(ref _forceNextUiNotify, 1);
+            }
             return;
+        }
+
+        if (forceNotify)
+        {
+            Volatile.Write(ref _forceNextUiNotify, 1);
         }
 
         var handler = SnapshotUpdated;
         if (handler is null)
         {
+            Volatile.Write(ref _forceNextUiNotify, 0);
             Interlocked.Exchange(ref _headerUiNotifyScheduled, 0);
             return;
         }
@@ -404,6 +425,7 @@ public sealed class RuntimeMetricsService : IDisposable
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.HasShutdownStarted)
         {
+            Volatile.Write(ref _forceNextUiNotify, 0);
             Interlocked.Exchange(ref _headerUiNotifyScheduled, 0);
             return;
         }
@@ -411,6 +433,7 @@ public sealed class RuntimeMetricsService : IDisposable
         dispatcher.BeginInvoke(
             () =>
             {
+                var forced = Interlocked.Exchange(ref _forceNextUiNotify, 0) != 0;
                 Interlocked.Exchange(ref _headerUiNotifyScheduled, 0);
                 string latest;
                 lock (_sync)
@@ -418,7 +441,7 @@ public sealed class RuntimeMetricsService : IDisposable
                     latest = SummaryText;
                 }
 
-                if (string.Equals(_lastNotifiedSummaryText, latest, StringComparison.Ordinal))
+                if (!forced && string.Equals(_lastNotifiedSummaryText, latest, StringComparison.Ordinal))
                 {
                     return;
                 }

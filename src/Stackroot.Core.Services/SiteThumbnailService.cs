@@ -4,7 +4,7 @@ using Stackroot.Core.Abstractions;
 
 namespace Stackroot.Core.Services;
 
-public sealed class SiteThumbnailService
+public sealed class SiteThumbnailService : IAsyncDisposable, IDisposable
 {
     private readonly string _browsersPath;
     private readonly IDiagnosticsReporter? _diagnostics;
@@ -28,12 +28,19 @@ public sealed class SiteThumbnailService
     /// <param name="forceRefresh">When true, always capture a new screenshot and replace the saved file (user refresh).</param>
     public async Task<string?> CaptureAsync(string siteUrl, string savePath, bool forceRefresh = false)
     {
+        if (!Uri.TryCreate(siteUrl, UriKind.Absolute, out var parsedUri)
+            || (parsedUri.Scheme != Uri.UriSchemeHttp && parsedUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return null;
+        }
+
         if (!forceRefresh && IsCached(savePath))
         {
             return savePath;
         }
 
         await _captureLock.WaitAsync();
+        var tmpPath = savePath + $".{Guid.NewGuid():N}.tmp";
         try
         {
             if (!forceRefresh && IsCached(savePath))
@@ -46,8 +53,6 @@ public sealed class SiteThumbnailService
             var dir = Path.GetDirectoryName(savePath);
             if (dir is not null) Directory.CreateDirectory(dir);
 
-            // Screenshot to a temp file first, then atomically move over target
-            var tmpPath = savePath + ".tmp";
             var page = await _browser.NewPageAsync();
             await using var _ = page.ConfigureAwait(false);
 
@@ -65,8 +70,6 @@ public sealed class SiteThumbnailService
                 Type = ScreenshotType.Png
             });
 
-            // Atomic replacement: delete old, move new
-            try { File.Delete(savePath); } catch { }
             File.Move(tmpPath, savePath, overwrite: true);
 
             return savePath;
@@ -78,6 +81,7 @@ public sealed class SiteThumbnailService
         }
         finally
         {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
             _captureLock.Release();
         }
     }
@@ -88,35 +92,46 @@ public sealed class SiteThumbnailService
 
     private async Task EnsureBrowserAsync()
     {
-        if (_initialized) return;
+        if (_initialized && _browser is { IsConnected: true }) return;
 
         await _initLock.WaitAsync();
         try
         {
-            if (_initialized) return;
+            if (_initialized && _browser is { IsConnected: true }) return;
+
+            if (_browser is not null)
+            {
+                try { await _browser.DisposeAsync(); } catch { }
+                _browser = null;
+            }
+            _playwright?.Dispose();
+            _playwright = null;
+            _initialized = false;
 
             // Set custom browsers path so Chromium lives under Stackroot's runtime directory
             Environment.SetEnvironmentVariable("PLAYWRIGHT_BROWSERS_PATH", _browsersPath);
 
-            var alreadyInstalled = Directory.Exists(_browsersPath) && Directory.EnumerateFiles(_browsersPath, "chrome.exe", SearchOption.AllDirectories).Any();
+            var alreadyInstalled = Directory.Exists(_browsersPath)
+                && Directory.EnumerateFiles(_browsersPath, "chrome.exe", SearchOption.AllDirectories).Any();
 
             if (!alreadyInstalled)
+            {
                 _diagnostics?.LogActivity("Thumbnails", "Downloading Chromium browser (~300 MB) for site screenshots…");
 
-            // Run browser install on a background thread to avoid blocking UI
-            await Task.Run(() =>
-            {
-                Microsoft.Playwright.Program.Main(["install", "chromium"]);
-            });
+                // Run browser install on a background thread to avoid blocking UI
+                await Task.Run(() =>
+                {
+                    Microsoft.Playwright.Program.Main(["install", "chromium"]);
+                });
 
-            if (!alreadyInstalled)
                 _diagnostics?.LogActivity("Thumbnails", "Chromium browser ready");
+            }
 
             _playwright = await Playwright.CreateAsync();
             _browser = await _playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
             {
                 Headless = true,
-                Args = ["--no-sandbox", "--disable-gpu"]
+                Args = ["--disable-gpu"]
             });
             _initialized = true;
         }
@@ -126,9 +141,39 @@ public sealed class SiteThumbnailService
         }
     }
 
+    public void Dispose()
+    {
+        var browser = Interlocked.Exchange(ref _browser, null);
+        if (browser is not null)
+        {
+            try
+            {
+                Task.Run(async () =>
+                {
+                    try { await browser.DisposeAsync().ConfigureAwait(false); } catch { }
+                }).Wait(TimeSpan.FromSeconds(3));
+            }
+            catch
+            {
+                // Best-effort synchronous cleanup.
+            }
+        }
+
+        var playwright = Interlocked.Exchange(ref _playwright, null);
+        try { playwright?.Dispose(); } catch { }
+        _initialized = false;
+    }
+
     public async ValueTask DisposeAsync()
     {
-        if (_browser is not null) await _browser.DisposeAsync();
-        _playwright?.Dispose();
+        var browser = Interlocked.Exchange(ref _browser, null);
+        if (browser is not null)
+        {
+            try { await browser.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+
+        var playwright = Interlocked.Exchange(ref _playwright, null);
+        try { playwright?.Dispose(); } catch { }
+        _initialized = false;
     }
 }

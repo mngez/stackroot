@@ -34,7 +34,16 @@ public static class RuntimeRootMigration
         var owned = false;
         try
         {
-            owned = mutex.WaitOne(TimeSpan.FromMinutes(5));
+            try
+            {
+                owned = mutex.WaitOne(TimeSpan.FromMinutes(5));
+            }
+            catch (AbandonedMutexException)
+            {
+                // Previous process exited while holding the mutex; WaitOne acquired ownership for us.
+                owned = true;
+            }
+
             if (!owned)
             {
                 return new RuntimeRootMigrationResult(Skipped: true, Reason: "migration lock timeout");

@@ -16,7 +16,7 @@ using Stackroot.Core.Services.Php;
 
 namespace Stackroot.App.ViewModels;
 
-public sealed class ToolsViewModel : ViewModelBase
+public sealed class ToolsViewModel : ViewModelBase, IDisposable
 {
     private const string VersionsHint =
         "Choose one version, then click Install. The dialog closes and progress appears in the tray (↓).";
@@ -36,6 +36,8 @@ public sealed class ToolsViewModel : ViewModelBase
     private readonly NginxWebStackRebuilder _nginxWebStackRebuilder;
     private readonly DashboardViewModel _dashboardViewModel;
     private readonly SessionActivityReporter _activity;
+    private readonly EventHandler _installTrackerChangedHandler;
+    private bool _disposed;
 
     private bool _phpMyAdminInstalled;
     private bool _phpMyAdminCanOpen;
@@ -112,7 +114,8 @@ public sealed class ToolsViewModel : ViewModelBase
         _nginxWebStackRebuilder = nginxWebStackRebuilder;
         _dashboardViewModel = dashboardViewModel;
         _activity = activity;
-        _installTracker.Changed += (_, _) => RefreshCliToolInstallStates();
+        _installTrackerChangedHandler = (_, _) => RefreshCliToolInstallStates();
+        _installTracker.Changed += _installTrackerChangedHandler;
 
         var phpGroup = new ToolGroupViewModel { Title = "PHP" };
         phpGroup.Items.Add(CreateCliTool(PackageType.Composer, "Composer", "PHP dependency manager — requires active PHP"));
@@ -216,6 +219,17 @@ public sealed class ToolsViewModel : ViewModelBase
     public RelayCommand OpenAdminerSettingsCommand { get; }
     public RelayCommand OpenAdminerVersionsCommand { get; }
     public RelayCommand InstallAdminerCommand { get; }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _installTracker.Changed -= _installTrackerChangedHandler;
+    }
 
     public bool PhpMyAdminInstalled
     {

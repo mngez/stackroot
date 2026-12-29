@@ -127,15 +127,21 @@ public sealed class AppDomainConfigWriter
             Utf8NoBom);
 
         var confPath = Path.Combine(confDir, ConfFileName);
-        var root = appHtmlDir.Replace('\\', '/');
+        var root = appHtmlDir.Replace('\\', '/').Replace("\"", "\\\"", StringComparison.Ordinal);
         var sb = new StringBuilder();
         sb.AppendLine($"# Stackroot app domain — {appDomain}");
         sb.AppendLine("server {");
         sb.AppendLine($"    listen       {nginxPort};");
         sb.AppendLine($"    listen       [::]:{nginxPort};");
         sb.AppendLine($"    server_name  {appDomain};");
+        if (IsLocalOnlyAccessConfigured(settings))
+        {
+            sb.AppendLine("    allow        127.0.0.1;");
+            sb.AppendLine("    allow        ::1;");
+            sb.AppendLine("    deny         all;");
+        }
         sb.AppendLine();
-        sb.AppendLine($"    root   {root};");
+        sb.AppendLine($"    root   \"{root}\";");
         sb.AppendLine("    index  index.html;");
         if (!string.IsNullOrWhiteSpace(mailpitLocations))
         {
@@ -275,6 +281,29 @@ public sealed class AppDomainConfigWriter
         proxy_set_header Connection ""upgrade"";
     }}
 ";
+
+    private static bool IsLocalOnlyAccessConfigured(AppSettings settings)
+    {
+        var nginxHost = settings.Services.TryGetValue(ServiceId.Nginx, out var nginx)
+            ? nginx.Host
+            : "127.0.0.1";
+        var dnsResolve = settings.TestDns.ResolveAddress;
+        return IsLoopbackHost(nginxHost) && IsLoopbackHost(dnsResolve);
+    }
+
+    private static bool IsLoopbackHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return true;
+        }
+
+        var trimmed = host.Trim();
+        return string.Equals(trimmed, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "::1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "[::1]", StringComparison.OrdinalIgnoreCase);
+    }
 
     private void TryCopyBrandIcon(string appHtmlDir)
     {

@@ -82,27 +82,31 @@ public sealed class WindowsNrptManager
 
         var script =
             "Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Stackroot .test DNS' -or $_.DisplayName -like 'Stackroot DNS*' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue";
-        if (RunPowerShell(script, elevate: false, out error) == 0 && !HasAnyStackrootRules())
+        var exitCode = RunPowerShell(script, elevate: false, out error);
+        InvalidateDisplayNameCache();
+        if (exitCode == 0 && !HasAnyStackrootRules())
         {
             error = null;
-            InvalidateDisplayNameCache();
             return true;
         }
 
-        if (allowElevation && RunPowerShell(script, elevate: true, out error) == 0 && !HasAnyStackrootRules())
+        if (allowElevation)
         {
-            error = null;
+            exitCode = RunPowerShell(script, elevate: true, out error);
             InvalidateDisplayNameCache();
-            return true;
+            if (exitCode == 0 && !HasAnyStackrootRules())
+            {
+                error = null;
+                return true;
+            }
         }
 
-        if (HasAnyStackrootRules())
+        if (string.IsNullOrWhiteSpace(error))
         {
-            error ??= "Stackroot DNS routing rules are still active.";
-            return false;
+            error = HasAnyStackrootRules()
+                ? "Stackroot DNS routing rules are still active."
+                : "Could not remove Stackroot DNS routing rules (NRPT).";
         }
-
-        error ??= "Could not remove Stackroot DNS routing rules (NRPT).";
         return false;
     }
 

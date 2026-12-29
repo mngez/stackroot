@@ -34,8 +34,14 @@ public static class BackupFileWalker
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(dir, "*", SearchOption.TopDirectoryOnly))
         {
+            var attributes = File.GetAttributes(entry);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                continue;
+            }
+
             var relative = Path.GetRelativePath(root, entry).Replace('\\', '/');
-            var isDirectory = File.GetAttributes(entry).HasFlag(FileAttributes.Directory);
+            var isDirectory = attributes.HasFlag(FileAttributes.Directory);
 
             if (!matcher.Match([relative]).HasMatches)
             {

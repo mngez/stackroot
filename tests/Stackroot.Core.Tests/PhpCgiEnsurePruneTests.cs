@@ -29,4 +29,13 @@ public sealed class PhpCgiEnsurePruneTests
         var stale = PhpCgiRuntime.ResolveStaleManagedKeys(managed, required, pruneAbsentVersions: true);
         Assert.Equal(["php-8.5.0"], stale);
     }
+
+    [Fact]
+    public void ComputeCooldownDelaySeconds_backs_off_and_caps_at_sixty_seconds()
+    {
+        Assert.Equal(15, PhpCgiRuntime.ComputeCooldownDelaySeconds(1));
+        Assert.Equal(30, PhpCgiRuntime.ComputeCooldownDelaySeconds(2));
+        Assert.Equal(60, PhpCgiRuntime.ComputeCooldownDelaySeconds(3));
+        Assert.Equal(60, PhpCgiRuntime.ComputeCooldownDelaySeconds(10));
+    }
 }

@@ -2755,6 +2755,11 @@ public sealed class ServiceManager : IDisposable
                 _paths,
                 _registry,
                 trackedPid);
+            if (ownedPids.Count > 0)
+            {
+                return;
+            }
+
             if (StackrootManagedProcessResolver.HasForeignListener(
                     serviceId,
                     definition,
@@ -2825,7 +2830,9 @@ public sealed class ServiceManager : IDisposable
                     .ConfigureAwait(false);
                 slotAcquired = true;
 
-                if (ApplicationShutdownState.ShutdownRequested || ApplicationShutdownState.IsShuttingDown)
+                if (ApplicationShutdownState.ShutdownRequested
+                    || ApplicationShutdownState.IsShuttingDown
+                    || IsUserStoppedIntent(serviceId))
                 {
                     return;
                 }

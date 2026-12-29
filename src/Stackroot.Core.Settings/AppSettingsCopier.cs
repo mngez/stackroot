@@ -28,7 +28,10 @@ public static class AppSettingsCopier
             Phpredisadmin = source.Phpredisadmin with { },
             Adminer = source.Adminer with { },
             Mailpit = source.Mailpit with { },
-            TestDns = source.TestDns with { },
+            TestDns = source.TestDns with
+            {
+                Suffixes = source.TestDns.Suffixes is null ? [] : [.. source.TestDns.Suffixes]
+            },
             NginxHttp = source.NginxHttp with { },
             Services = CopyServices(source.Services)
         };

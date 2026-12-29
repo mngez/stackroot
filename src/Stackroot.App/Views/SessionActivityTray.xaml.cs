@@ -13,6 +13,10 @@ public partial class SessionActivityTray : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        TrayPopup.Opened += (_, _) =>
+        {
+            TrayPopup.HorizontalOffset = FlowDirection == FlowDirection.RightToLeft ? 324 : -324;
+        };
         TrayPopup.Closed += (_, _) =>
         {
             if (DataContext is SessionActivityTrayViewModel vm && vm.IsOpen)

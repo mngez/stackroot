@@ -18,6 +18,7 @@
                 Height="36"
                 Padding="0"
                 Style="{StaticResource StackrootIconButtonStyle}"
+                AutomationProperties.Name="{DynamicResource Loc.Status.Activity}"
                 ToolTip="{Binding TrayToolTip}"
                 Command="{Binding ToggleCommand}"
                 PreviewMouseLeftButtonDown="TrayButton_PreviewMouseLeftButtonDown">

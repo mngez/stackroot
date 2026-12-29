@@ -100,7 +100,19 @@
                           ItemsSource="{Binding CatalogPhpPackages}"
                           DisplayMemberPath="Label"
                           SelectedValuePath="Id"
-                          SelectedValue="{Binding SelectedCatalogPackageId}" />
+                          SelectedValue="{Binding SelectedCatalogPackageId}">
+                    <ComboBox.ItemContainerStyle>
+                        <Style TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSeparator}" Value="True">
+                                    <Setter Property="IsEnabled" Value="False" />
+                                    <Setter Property="Focusable" Value="False" />
+                                    <Setter Property="Foreground" Value="{StaticResource StackrootTextMutedBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ComboBox.ItemContainerStyle>
+                </ComboBox>
 
                 <Button Grid.Column="1"
                         Width="100"

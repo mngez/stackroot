@@ -87,7 +87,19 @@ public static class PhpSeriesFallback
             return null;
         }
 
-        var numeric = version.Split('-', 2)[0];
+        var trimmed = version.Trim();
+        var prefixLen = 0;
+        while (prefixLen < trimmed.Length && (char.IsAsciiDigit(trimmed[prefixLen]) || trimmed[prefixLen] == '.'))
+        {
+            prefixLen++;
+        }
+
+        var numeric = trimmed[..prefixLen].Trim('.');
+        if (string.IsNullOrEmpty(numeric))
+        {
+            return null;
+        }
+
         var parts = numeric.Split('.', StringSplitOptions.RemoveEmptyEntries);
         var normalized = parts.Length switch
         {

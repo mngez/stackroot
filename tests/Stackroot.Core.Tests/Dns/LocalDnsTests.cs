@@ -116,6 +116,13 @@ public sealed class LocalDnsNameMatcherTests
     }
 }
 
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class LiveDnsServerTestCollection
+{
+    public const string Name = "LiveDnsServerTests";
+}
+
+[Collection(LiveDnsServerTestCollection.Name)]
 public sealed class TestDnsServerResponseTests
 {
     [Fact]
@@ -223,13 +230,33 @@ public sealed class TestDnsServerResponseTests
         Assert.True(result.Buffer.Length > 12);
     }
 
-    private static int FindFreeLoopbackPort()
+    internal static int FindFreeLoopbackPort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        // Probe below Windows' 49152..65535 dynamic ephemeral range (where Hyper-V/WinNAT
+        // creates 100-300 port contiguous TCP-only or UDP-only exclusion blocks that defeat
+        // sequential port-0 probing) using a prime stride so any blocked range is cleared in 1 step.
+        const int rangeStart = 15000;
+        const int rangeCount = 34000;
+        const int primeStride = 797;
+        var startOffset = Random.Shared.Next(rangeCount);
+
+        for (var attempt = 0; attempt < 128; attempt++)
+        {
+            var port = rangeStart + (int)(((long)startOffset + (long)attempt * primeStride) % rangeCount);
+            try
+            {
+                using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+                using var tcp = new TcpListener(IPAddress.Loopback, port);
+                tcp.Start();
+                tcp.Stop();
+                return port;
+            }
+            catch (SocketException)
+            {
+            }
+        }
+
+        throw new InvalidOperationException("Unable to find a loopback port free on both UDP and TCP.");
     }
 
     internal static byte[] BuildAQuery(string hostName)
@@ -275,23 +302,23 @@ public sealed class TestDnsServerResponseTests
     }
 }
 
+[Collection(LiveDnsServerTestCollection.Name)]
 public sealed class TestDnsServerLiveTests
 {
-    private const int TestListenPort = 55353;
-
     [Fact]
     public async Task Server_responds_to_wildcard_dev_query_over_udp()
     {
-        await using var server = new TestDnsServer(TestListenPort);
+        await using var server = new TestDnsServer(0);
         server.Configure(LocalDnsServerOptions.Create(
             [".test", ".dev", ".com"],
             ["example.dev", "*.example.dev"]));
 
         await server.StartAsync();
+        var listenPort = server.BoundUdpPort!.Value;
 
         using var client = new System.Net.Sockets.UdpClient();
         client.Client.ReceiveTimeout = 3000;
-        client.Connect(System.Net.IPAddress.Loopback, TestListenPort);
+        client.Connect(System.Net.IPAddress.Loopback, listenPort);
 
         var query = TestDnsServerResponseTests.BuildAQuery("api.example.dev");
         await client.SendAsync(query);
@@ -306,17 +333,18 @@ public sealed class TestDnsServerLiveTests
     public async Task Server_survives_cancelled_startup_token()
     {
         using var startupCts = new CancellationTokenSource();
-        await using var server = new TestDnsServer(TestListenPort);
+        await using var server = new TestDnsServer(0);
         server.Configure(LocalDnsServerOptions.Create([".test"], []));
 
         await server.StartAsync(startupCts.Token);
+        var listenPort = server.BoundUdpPort!.Value;
         await startupCts.CancelAsync();
         await Task.Delay(50);
 
         Assert.True(server.IsRunning);
 
         using var client = new System.Net.Sockets.UdpClient();
-        client.Connect(System.Net.IPAddress.Loopback, TestListenPort);
+        client.Connect(System.Net.IPAddress.Loopback, listenPort);
         await client.SendAsync(TestDnsServerResponseTests.BuildAQuery("app.example.test"));
 
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));

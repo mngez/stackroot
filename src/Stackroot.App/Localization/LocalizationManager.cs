@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 
 namespace Stackroot.App.Localization;
@@ -39,11 +40,25 @@ public static IReadOnlyList<LanguageOption> AvailableLanguages { get; } = [
         }
 
         CurrentLanguage = code;
+        try
+        {
+            var culture = CultureInfo.GetCultureInfo(code);
+            CultureInfo.CurrentUICulture = culture;
+        }
+        catch (CultureNotFoundException)
+        {
+            // Keep existing UI culture if OS lacks specific culture data.
+        }
 
         var uri = new Uri($"/Localization/Languages/{code}.xaml", UriKind.Relative);
         var dict = new ResourceDictionary { Source = uri };
 
         var app = Application.Current;
+        if (app is null)
+        {
+            return;
+        }
+
         var existing = app.Resources.MergedDictionaries
             .FirstOrDefault(d => d.Source?.OriginalString.Contains("/Languages/") == true);
 
@@ -53,12 +68,6 @@ public static IReadOnlyList<LanguageOption> AvailableLanguages { get; } = [
         }
 
         app.Resources.MergedDictionaries.Add(dict);
-
-        var flow = IsRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-        foreach (Window win in app.Windows)
-        {
-            win.FlowDirection = flow;
-        }
 
         LanguageChanged?.Invoke(null, EventArgs.Empty);
     }

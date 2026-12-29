@@ -202,12 +202,7 @@ public sealed class CronTaskDialogViewModel : ViewModelBase
 
     public string? CronError => IsCronValid(CronExpression) ? null : "Invalid cron expression — must be 5 fields: minute hour day month weekday";
 
-    private static bool IsCronValid(string cron)
-    {
-        if (string.IsNullOrWhiteSpace(cron)) return false;
-        var parts = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length == 5;
-    }
+    private static bool IsCronValid(string cron) => CronParser.IsValid(cron);
 
     private void SyncDropdownsFromCron(string cron)
     {
@@ -231,7 +226,7 @@ public sealed class CronTaskDialogViewModel : ViewModelBase
 
     private void BrowseDirectory()
     {
-        var dlg = new System.Windows.Forms.FolderBrowserDialog
+        using var dlg = new System.Windows.Forms.FolderBrowserDialog
         {
             Description = "Select working directory for the task",
             ShowNewFolderButton = true

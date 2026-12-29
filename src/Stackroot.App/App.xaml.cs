@@ -130,6 +130,13 @@ public partial class App : System.Windows.Application
         {
             DataContext = _firstRunSetupViewModel
         };
+        _firstRunSetupWindow.Closed += (_, _) =>
+        {
+            if (MainWindow is null && !_isShuttingDown)
+            {
+                Current.Shutdown(1);
+            }
+        };
         _firstRunSetupWindow.Show();
         _firstRunSetupWindow.Activate();
     }
@@ -144,6 +151,7 @@ public partial class App : System.Windows.Application
         var services = _services;
         var setupWindow = _firstRunSetupWindow;
         var setupViewModel = _firstRunSetupViewModel;
+        setupViewModel.OpenStackrootRequested -= OnFirstRunOpenStackrootRequested;
 
         setupViewModel.MarkDismissed();
         ShowMainShell();
@@ -381,6 +389,7 @@ public partial class App : System.Windows.Application
 
         // After dashboard + services presentation — warm heavy pages without blocking the post-toast window.
         _ = _services.GetRequiredService<PhpViewModel>();
+        _ = _services.GetRequiredService<SitesViewModel>();
         _services.GetRequiredService<NodeViewModel>().BeginLoading();
     }
 
@@ -435,17 +444,27 @@ public partial class App : System.Windows.Application
         if (!_failureDialogShown && !_isShuttingDown)
         {
             _failureDialogShown = true;
-            var details = $"Log file:{Environment.NewLine}{_errorLogger.LogPath}";
-            if (_diagnostics.IsEnabled)
+            try
             {
-                details += $"{Environment.NewLine}{Environment.NewLine}Development report: enabled (see development-report.log)";
+                var details = $"Log file:{Environment.NewLine}{_errorLogger.LogPath}";
+                if (_diagnostics.IsEnabled)
+                {
+                    details += $"{Environment.NewLine}{Environment.NewLine}Development report: enabled (see development-report.log)";
+                }
+
+                var title = string.Equals(context, "Startup", StringComparison.OrdinalIgnoreCase)
+                    ? "Stackroot could not start"
+                    : "Something went wrong";
+
+                StackrootDialogs.ShowError(GetFailureDialogOwner(), title, ex.Message, details);
             }
-
-            var title = string.Equals(context, "Startup", StringComparison.OrdinalIgnoreCase)
-                ? "Stackroot could not start"
-                : "Something went wrong";
-
-            StackrootDialogs.ShowError(GetFailureDialogOwner(), title, ex.Message, details);
+            finally
+            {
+                if (!shutdown)
+                {
+                    _failureDialogShown = false;
+                }
+            }
         }
 
         if (shutdown)
@@ -480,8 +499,10 @@ public partial class App : System.Windows.Application
                 var shutdown = _services.GetRequiredService<StackrootShutdownCoordinator>();
                 // Run on the thread pool so dispatcher continuations inside ShutdownAsync
                 // are not blocked by this Wait() holding the UI thread.
-                Task.Run(() => shutdown.ShutdownAsync(StackrootShutdownCoordinator.DefaultShutdownTimeout))
-                    .Wait(StackrootShutdownCoordinator.DefaultShutdownTimeout + TimeSpan.FromSeconds(3));
+                Task.Run(() => shutdown.ShutdownAsync(
+                        StackrootShutdownCoordinator.DefaultShutdownTimeout,
+                        maxBackgroundOperationWait: TimeSpan.FromSeconds(5)))
+                    .Wait(StackrootShutdownCoordinator.DefaultShutdownTimeout + TimeSpan.FromSeconds(8));
             }
             catch
             {
@@ -497,8 +518,17 @@ public partial class App : System.Windows.Application
                 // Best-effort shutdown.
             }
 
-            _services.Dispose();
-            _services = null;
+            try
+            {
+                var services = _services;
+                _services = null;
+                Task.Run(async () => await services.DisposeAsync().ConfigureAwait(false))
+                    .Wait(TimeSpan.FromSeconds(5));
+            }
+            catch
+            {
+                // Best-effort container shutdown.
+            }
         }
 
         base.OnExit(e);
@@ -530,7 +560,7 @@ public partial class App : System.Windows.Application
         services.AddTransient<GeneralSettingsViewModel>();
         services.AddSingleton<PhpViewModel>();
         services.AddSingleton<ServicesViewModel>();
-        services.AddTransient<SitesViewModel>();
+        services.AddSingleton<SitesViewModel>();
         services.AddTransient<SiteManageViewModel>();
         services.AddTransient<ProcessesViewModel>();
         services.AddTransient<AddGlobalProcessDialogViewModel>();

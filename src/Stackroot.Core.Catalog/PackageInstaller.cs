@@ -58,9 +58,16 @@ public sealed class PackageInstaller
             return;
         }
 
-        if (_activeInstalls.TryRemove(packageId, out var cts))
+        if (_activeInstalls.TryGetValue(packageId, out var cts))
         {
-            cts.Cancel();
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Install finished concurrently and disposed its CTS.
+            }
         }
     }
 
@@ -85,18 +92,38 @@ public sealed class PackageInstaller
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        SyncBundledPackageFiles(sourceResourcesRoot, _options.ResourcesRoot);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Copies bundled package files into the user resources folder when the
+    /// install is newer. Must run before any screen reads the catalog, or an
+    /// upgrade keeps showing the previous PHP list until the next launch.
+    /// </summary>
+    public static void SyncBundledPackageFiles(string sourceResourcesRoot, string destinationResourcesRoot)
+    {
+        if (string.IsNullOrWhiteSpace(sourceResourcesRoot)
+            || string.IsNullOrWhiteSpace(destinationResourcesRoot)
+            || string.Equals(
+                Path.GetFullPath(sourceResourcesRoot),
+                Path.GetFullPath(destinationResourcesRoot),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         var packagesSourceDir = Path.Combine(sourceResourcesRoot, "packages");
         if (!Directory.Exists(packagesSourceDir))
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        var packagesDestinationDir = Path.Combine(_options.ResourcesRoot, "packages");
+        var packagesDestinationDir = Path.Combine(destinationResourcesRoot, "packages");
         Directory.CreateDirectory(packagesDestinationDir);
 
-        foreach (var name in new[] { "catalog.json", "php-extensions.json", "pie.phar", "cacert.pem" })
+        foreach (var name in new[] { "catalog.json", "php-extensions.json", "laravel-options.json", "pie.phar", "cacert.pem" })
         {
-            cancellationToken.ThrowIfCancellationRequested();
             var source = Path.Combine(packagesSourceDir, name);
             if (!File.Exists(source))
             {
@@ -105,17 +132,28 @@ public sealed class PackageInstaller
 
             var destination = Path.Combine(packagesDestinationDir, name);
             var shouldCopy = !File.Exists(destination)
-                || File.GetLastWriteTimeUtc(source) >= File.GetLastWriteTimeUtc(destination)
+                || File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(destination)
                 || (string.Equals(name, "catalog.json", StringComparison.OrdinalIgnoreCase)
                     && IsCatalogNewer(source, destination));
-            if (shouldCopy)
+            if (!shouldCopy)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Copy(source, destination, overwrite: true);
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            var tempPath = $"{destination}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.Copy(source, tempPath, overwrite: true);
+                File.SetLastWriteTimeUtc(tempPath, File.GetLastWriteTimeUtc(source));
+                File.Move(tempPath, destination, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
             }
         }
-
-        return Task.CompletedTask;
     }
 
     private static bool IsCatalogNewer(string sourcePath, string destinationPath)
@@ -354,11 +392,14 @@ public sealed class PackageInstaller
 
         Directory.CreateDirectory(destination);
 
+        var destRoot = Path.GetFullPath(destination)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
         using var zip = ZipFile.OpenRead(archivePath);
         foreach (var entry in zip.Entries)
         {
             var fullPath = Path.GetFullPath(Path.Combine(destination, entry.FullName));
-            if (!fullPath.StartsWith(Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+            if (!fullPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException($"Unsafe zip entry path detected: {entry.FullName}");
             }
@@ -391,15 +432,21 @@ public sealed class PackageInstaller
 
         Directory.CreateDirectory(destination);
         var startInfo = ProcessStreamEncoding.Create(sevenZip);
-        startInfo.Arguments = $"x \"{archivePath}\" -o\"{destination}\" -y";
+        startInfo.ArgumentList.Add("x");
+        startInfo.ArgumentList.Add(archivePath);
+        startInfo.ArgumentList.Add($"-o{destination}");
+        startInfo.ArgumentList.Add("-y");
         using var process = new Process { StartInfo = startInfo };
 
         process.Start();
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Task.WaitAll(outputTask, errorTask);
         if (process.ExitCode != 0)
         {
-            var error = process.StandardError.ReadToEnd();
-            var output = process.StandardOutput.ReadToEnd();
+            var error = errorTask.Result;
+            var output = outputTask.Result;
             throw new InvalidOperationException(
                 $"7-Zip extraction failed ({process.ExitCode}): {error}{Environment.NewLine}{output}".Trim());
         }
@@ -507,7 +554,8 @@ public sealed class PackageInstaller
                 catch (Exception ex)
                 {
                     lastError = ex;
-                    continue;
+                    // Delete corrupted/mismatched cached file and fall through to re-download from this URL.
+                    try { File.Delete(cachedPath); } catch { }
                 }
             }
 

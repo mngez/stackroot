@@ -193,10 +193,16 @@ public static class StackrootDnsServiceInstaller
             || TryRunSc($"start {StackrootDnsHelperConstants.ServiceName}", elevate: true, out error))
         {
             InvalidateServiceStateCache();
-            if (IsRunning())
+            for (var attempt = 0; attempt < 15; attempt++)
             {
-                error = null;
-                return true;
+                if (IsRunningUncached())
+                {
+                    InvalidateServiceStateCache();
+                    error = null;
+                    return true;
+                }
+
+                Thread.Sleep(200);
             }
         }
 
@@ -216,6 +222,18 @@ public static class StackrootDnsServiceInstaller
             || TryRunSc($"stop {StackrootDnsHelperConstants.ServiceName}", elevate: true, out error))
         {
             InvalidateServiceStateCache();
+            for (var attempt = 0; attempt < 15; attempt++)
+            {
+                if (!IsRunningUncached())
+                {
+                    InvalidateServiceStateCache();
+                    error = null;
+                    return true;
+                }
+
+                Thread.Sleep(200);
+            }
+
             error = null;
             return !IsRunning();
         }
@@ -237,6 +255,7 @@ public static class StackrootDnsServiceInstaller
         if (TryRunSc(deleteArgs, elevate: false, out error)
             || TryRunSc(deleteArgs, elevate: true, out error))
         {
+            InvalidateServiceStateCache();
             error = null;
             return !IsInstalled();
         }
@@ -321,7 +340,7 @@ public static class StackrootDnsServiceInstaller
         var binPath = FormatBinPath(helperExePath);
         var name = StackrootDnsHelperConstants.ServiceName;
         return
-            $"sc create {name} binPath= {binPath} start= auto DisplayName= \"{StackrootDnsHelperConstants.ServiceDisplayName}\" obj= LocalSystem & sc description {name} \"{StackrootDnsHelperConstants.ServiceDescription}\"";
+            $"sc create {name} binPath= {binPath} start= auto DisplayName= \"{StackrootDnsHelperConstants.ServiceDisplayName}\" obj= LocalSystem & sc description {name} \"{StackrootDnsHelperConstants.ServiceDescription}\" & sc failure {name} reset= 86400 actions= restart/2000/restart/5000/restart/10000";
     }
 
     /// <summary>

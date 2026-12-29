@@ -27,14 +27,14 @@ public sealed class WpCliManager
     {
         // Pick the latest version from catalog
         return _catalog.List(PackageType.WpCli)
-            .OrderByDescending(e => e.Version, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(e => e.Version, SemVerComparer.Instance)
             .FirstOrDefault();
     }
 
     private InstalledPackage? ResolveInstalled()
     {
         return _registry.List(PackageType.WpCli)
-            .OrderByDescending(p => p.Version, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(p => p.Version, SemVerComparer.Instance)
             .FirstOrDefault();
     }
 
@@ -66,8 +66,13 @@ public sealed class WpCliManager
             ?? throw new InvalidOperationException("wp-cli installation failed.");
     }
 
-    public async Task<(int ExitCode, string Output)> RunAsync(
+    public Task<(int ExitCode, string Output)> RunAsync(
         string phpExe, string workingDir, string arguments,
+        Action<string>? onOutput = null, CancellationToken cancel = default)
+        => RunArgsAsync(phpExe, workingDir, SplitArgs(arguments).ToArray(), onOutput, cancel);
+
+    public async Task<(int ExitCode, string Output)> RunArgsAsync(
+        string phpExe, string workingDir, IReadOnlyList<string> arguments,
         Action<string>? onOutput = null, CancellationToken cancel = default)
     {
         var phar = await EnsureInstalledAsync(cancel).ConfigureAwait(false);
@@ -75,7 +80,7 @@ public sealed class WpCliManager
         var psi = ProcessStreamEncoding.Create(phpExe, workingDir);
 
         psi.ArgumentList.Add(phar);
-        foreach (var arg in SplitArgs(arguments))
+        foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
 
         using var process = Process.Start(psi)
@@ -92,16 +97,25 @@ public sealed class WpCliManager
                 stdout.AppendLine(line);
                 onOutput?.Invoke(line);
             }
-        }, cancel);
+        });
 
         var readStderr = Task.Run(() =>
         {
             string? line;
             while ((line = process.StandardError.ReadLine()) is not null)
                 stderr.AppendLine(line);
-        }, cancel);
+        });
 
-        await process.WaitForExitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            await process.WaitForExitAsync(cancel).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+
         await Task.WhenAll(readStdout, readStderr).ConfigureAwait(false);
 
         var output = stdout.ToString();

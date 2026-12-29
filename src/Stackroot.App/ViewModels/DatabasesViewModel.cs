@@ -78,13 +78,13 @@ public sealed class DatabasesViewModel : ViewModelBase
 
         RefreshCommand = new RelayCommand(_ => Reload(), _ => !IsBusy);
         OpenCreateDialogCommand = new RelayCommand(_ => OpenCreateDialog(), _ => !IsBusy);
-        BackupCommand = new RelayCommand(name => _ = BackupAsync(name as string), _ => !IsBusy);
-        DeleteCommand = new RelayCommand(name => _ = DeleteAsync(name as string), _ => !IsBusy);
+        BackupCommand = new RelayCommand(param => _ = BackupAsync(ResolveTargetDatabase(param)), _ => !IsBusy);
+        DeleteCommand = new RelayCommand(param => _ = DeleteAsync(ResolveTargetDatabase(param)), _ => !IsBusy);
         OpenSettingsCommand = new RelayCommand(_ => OpenSettings(), _ => !IsBusy);
         OpenBackupsCommand = new RelayCommand(_ => OpenBackups(null), _ => !IsBusy);
-        OpenRowBackupsCommand = new RelayCommand(name => OpenBackups(name as string), _ => !IsBusy);
+        OpenRowBackupsCommand = new RelayCommand(param => OpenBackups(ResolveTargetDatabase(param)), _ => !IsBusy);
         OpenEnvSnippetCommand = new RelayCommand(_ => OpenEnvSnippet(), _ => HasSelectedDatabase && HasEnvSnippet && !IsBusy);
-        OpenRowEnvCommand = new RelayCommand(name => OpenEnvForName(name as string), _ => !IsBusy);
+        OpenRowEnvCommand = new RelayCommand(param => OpenEnvForDatabase(ResolveTargetDatabase(param)), _ => !IsBusy);
         CopyEnvSnippetCommand = new RelayCommand(_ => CopyEnvSnippet(), _ => HasEnvSnippet && !IsBusy);
         ClearFiltersCommand = new RelayCommand(_ => ClearFilters(), _ => HasActiveFilters && !IsBusy);
         DismissLastMessageCommand = new RelayCommand(_ => SetLastMessage(null));
@@ -236,9 +236,20 @@ public sealed class DatabasesViewModel : ViewModelBase
 
     private readonly List<DatabaseRecord> _allDatabases = [];
 
+    private DatabaseRecord? ResolveTargetDatabase(object? parameter) => parameter switch
+    {
+        DatabaseRecord record => _allDatabases.FirstOrDefault(d =>
+            d.Engine == record.Engine
+            && string.Equals(d.Name, record.Name, StringComparison.OrdinalIgnoreCase)) ?? record,
+        string name when !string.IsNullOrWhiteSpace(name) => _allDatabases.FirstOrDefault(d =>
+            string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase)),
+        _ => null
+    };
+
     public void Reload()
     {
         var previousName = SelectedDatabase?.Name;
+        var previousEngine = SelectedDatabase?.Engine;
         _allDatabases.Clear();
         _allDatabases.AddRange(_databaseManager.List());
         ApplyFilters();
@@ -246,6 +257,9 @@ public sealed class DatabasesViewModel : ViewModelBase
         SelectedDatabase = previousName is null
             ? Databases.FirstOrDefault()
             : Databases.FirstOrDefault(database =>
+                (previousEngine is null || database.Engine == previousEngine.Value)
+                && string.Equals(database.Name, previousName, StringComparison.OrdinalIgnoreCase))
+            ?? Databases.FirstOrDefault(database =>
                 string.Equals(database.Name, previousName, StringComparison.OrdinalIgnoreCase))
             ?? Databases.FirstOrDefault();
     }
@@ -317,9 +331,11 @@ public sealed class DatabasesViewModel : ViewModelBase
             dialog.Close();
             Reload();
             SelectedDatabase = Databases.FirstOrDefault(database =>
-                string.Equals(database.Name, record.Name, StringComparison.OrdinalIgnoreCase))
+                database.Engine == record.Engine
+                && string.Equals(database.Name, record.Name, StringComparison.OrdinalIgnoreCase))
                 ?? _allDatabases.FirstOrDefault(database =>
-                    string.Equals(database.Name, record.Name, StringComparison.OrdinalIgnoreCase));
+                    database.Engine == record.Engine
+                    && string.Equals(database.Name, record.Name, StringComparison.OrdinalIgnoreCase));
         };
 
         dialog.ShowDialog();
@@ -332,23 +348,25 @@ public sealed class DatabasesViewModel : ViewModelBase
             : _databaseManager.BuildEnvSnippet(SelectedDatabase.Name, SelectedDatabase.Engine);
     }
 
-    private async Task BackupAsync(string? name)
+    private async Task BackupAsync(DatabaseRecord? db)
     {
-        if (string.IsNullOrWhiteSpace(name))
+        if (db is null || string.IsNullOrWhiteSpace(db.Name))
         {
             return;
         }
 
+        var name = db.Name;
+        var engine = db.Engine;
         var result = await _activity.RunBackgroundAsync<string>(
             "Databases",
-            $"Backup database '{name}'",
-            () => Task.FromResult(_databaseManager.Backup(name)),
+            $"Backup database '{name}' ({engine})",
+            () => Task.FromResult(_databaseManager.Backup(name, engine: engine)),
             setBusy: value => IsBusy = value,
             successMessage: SessionActivityMessages.DatabaseBackupCreated(name, name),
             setStatus: message => BusyMessage = message,
             onError: ex => HandleError("Backup Error", ex),
-            busyMessage: $"Backing up '{name}'…",
-            failureMessage: $"Backup failed for '{name}'.",
+            busyMessage: $"Backing up '{name}' ({engine})…",
+            failureMessage: $"Backup failed for '{name}' ({engine}).",
             formatSuccess: path => SessionActivityMessages.DatabaseBackupCreated(name, Path.GetFileName(path))).ConfigureAwait(true);
 
         if (!result.Succeeded || result.Value is null)
@@ -360,17 +378,19 @@ public sealed class DatabasesViewModel : ViewModelBase
         Reload();
     }
 
-    private async Task DeleteAsync(string? name)
+    private async Task DeleteAsync(DatabaseRecord? db)
     {
-        if (string.IsNullOrWhiteSpace(name))
+        if (db is null || string.IsNullOrWhiteSpace(db.Name))
         {
             return;
         }
 
+        var name = db.Name;
+        var engine = db.Engine;
         if (!ConfirmDialog.Show(
                 Application.Current?.MainWindow,
                 "Delete database?",
-                $"Delete database '{name}'? This cannot be undone.",
+                $"Delete {engine} database '{name}'? This cannot be undone.",
                 "Delete",
                 isDanger: true))
         {
@@ -378,7 +398,7 @@ public sealed class DatabasesViewModel : ViewModelBase
         }
 
         // Ask about associated backups
-        var backups = _databaseManager.ListBackups(name);
+        var backups = _databaseManager.ListBackups(name, engine);
         if (backups.Count > 0)
         {
             var msg = backups.Count == 1
@@ -404,14 +424,14 @@ public sealed class DatabasesViewModel : ViewModelBase
 
         var result = await _activity.RunBackgroundAsync<bool>(
             "Databases",
-            $"Delete database '{name}'",
-            () => Task.FromResult(_databaseManager.Delete(name)),
+            $"Delete database '{name}' ({engine})",
+            () => Task.FromResult(_databaseManager.Delete(name, engine: engine)),
             setBusy: value => IsBusy = value,
             successMessage: SessionActivityMessages.DatabaseDeleted(name),
             setStatus: message => BusyMessage = message,
             onError: ex => HandleError("Delete Error", ex),
-            busyMessage: $"Deleting '{name}'…",
-            failureMessage: $"Delete failed for '{name}'.").ConfigureAwait(true);
+            busyMessage: $"Deleting '{name}' ({engine})…",
+            failureMessage: $"Delete failed for '{name}' ({engine}).").ConfigureAwait(true);
 
         if (!result.Succeeded)
         {
@@ -420,11 +440,11 @@ public sealed class DatabasesViewModel : ViewModelBase
 
         if (result.Value == false)
         {
-            LastMessage = $"Database '{name}' was not found.";
+            LastMessage = $"Database '{name}' ({engine}) was not found.";
             return;
         }
 
-        LastMessage = $"Deleted '{name}'.";
+        LastMessage = $"Deleted '{name}' ({engine}).";
         Reload();
     }
 
@@ -490,21 +510,17 @@ public sealed class DatabasesViewModel : ViewModelBase
 
     private void OpenEnvSnippet()
     {
-        OpenEnvForName(SelectedDatabase?.Name);
+        OpenEnvForDatabase(SelectedDatabase);
     }
 
-    private void OpenEnvForName(string? name)
+    private void OpenEnvForDatabase(DatabaseRecord? db)
     {
-        if (string.IsNullOrWhiteSpace(name)) return;
-
-        var db = _allDatabases.FirstOrDefault(d =>
-            string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase));
         if (db is null) return;
 
         var snippet = _databaseManager.BuildEnvSnippet(db.Name, db.Engine);
         if (string.IsNullOrWhiteSpace(snippet)) return;
 
-        var dialogVm = new DatabaseEnvSnippetDialogViewModel(db.Name, snippet);
+        var dialogVm = new DatabaseEnvSnippetDialogViewModel($"{db.Name} ({db.Engine})", snippet);
         var owner = Application.Current?.MainWindow;
         var dialog = new DatabaseEnvSnippetDialog
         {
@@ -566,13 +582,14 @@ public sealed class DatabasesViewModel : ViewModelBase
         }
     }
 
-    private void OpenBackups(string? databaseName)
+    private void OpenBackups(DatabaseRecord? database)
     {
         var dialogVm = new DatabaseBackupsDialogViewModel(
             _databaseManager,
             _activity,
             _alertService,
-            databaseName);
+            database?.Name,
+            database?.Engine);
         var owner = Application.Current?.MainWindow;
         var dialog = new DatabaseBackupsDialog
         {

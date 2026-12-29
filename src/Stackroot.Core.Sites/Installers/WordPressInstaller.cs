@@ -62,7 +62,8 @@ public sealed class WordPressSiteInstaller : ISiteInstaller
         SiteModel site, SiteInstallOptions options,
         Action<InstallerMessage> onMessage, CancellationToken cancel)
     {
-        var phpExe = ResolvePhpExe()
+        var settings = _settingsStore.Load();
+        var phpExe = ResolvePhpExe(site.PhpVersionId ?? settings.Php.ActiveVersionId)
             ?? throw new InvalidOperationException("PHP is required. Install a PHP version first.");
 
         // 1. Ensure wp-cli via catalog
@@ -71,7 +72,7 @@ public sealed class WordPressSiteInstaller : ISiteInstaller
 
         // 2. Download WordPress ZIP directly (wp-cli core download fails on Windows: tar + long paths)
         onMessage(new InstallerMessage { Kind = InstallerMessageKind.Info, Text = "Downloading WordPress…" });
-        var zipPath = Path.GetTempFileName() + ".wp.zip";
+        var zipPath = Path.Combine(Path.GetTempPath(), $"stackroot-wp-{Guid.NewGuid():N}.zip");
         var extractTemp = Path.Combine(Path.GetTempPath(), "stackroot-wp-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
@@ -98,28 +99,53 @@ public sealed class WordPressSiteInstaller : ISiteInstaller
         // 3. Database — create or re-link if it already exists
         var dbName = string.IsNullOrWhiteSpace(options.DatabaseName)
             ? SanitizeDbName(site.Domain) : options.DatabaseName.Trim();
-        var settings = _settingsStore.Load();
+        settings = _settingsStore.Load();
         var engine = options.WordPress?.DatabaseEngine ?? settings.Databases.ActiveSqlEngine ?? SqlEngine.Mysql;
         var creds = engine == SqlEngine.Mariadb ? settings.Databases.Mariadb : settings.Databases.Mysql;
+        var dbServiceId = engine == SqlEngine.Mariadb ? ServiceId.Mariadb : ServiceId.Mysql;
+        var dbHost = "127.0.0.1";
+        var dbPort = 3306;
+        if (settings.Services.TryGetValue(dbServiceId, out var dbSvc))
+        {
+            if (!string.IsNullOrWhiteSpace(dbSvc.Host) && dbSvc.Host != "0.0.0.0")
+            {
+                dbHost = dbSvc.Host.Trim();
+            }
+            if (dbSvc.Port > 0)
+            {
+                dbPort = dbSvc.Port;
+            }
+        }
+        var dbHostArg = dbPort == 3306 ? dbHost : $"{dbHost}:{dbPort}";
 
         onMessage(new InstallerMessage { Kind = InstallerMessageKind.Info, Text = "Creating database '" + dbName + "'…" });
         try
         {
             _databaseManager.Create(dbName, engine, site.Id);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
         {
             // Database exists from a previous attempt — link it to this site
-            _databaseManager.LinkToSite(dbName, site.Id);
+            _databaseManager.LinkToSite(dbName, site.Id, engine);
             onMessage(new InstallerMessage { Kind = InstallerMessageKind.Warning,
                 Text = "Database '" + dbName + "' already exists — linked to this site." });
         }
 
         // 4. wp config create
         onMessage(new InstallerMessage { Kind = InstallerMessageKind.Info, Text = "Creating wp-config.php…" });
-        var (exit, output) = await _wpCli.RunAsync(phpExe, site.Path,
-            "config create --dbname=" + dbName + " --dbuser=" + creds.Username + " --dbpass=" + creds.Password + " --dbhost=127.0.0.1",
-            null, cancel).ConfigureAwait(false);
+        var (exit, output) = await _wpCli.RunArgsAsync(
+            phpExe,
+            site.Path,
+            [
+                "config",
+                "create",
+                $"--dbname={dbName}",
+                $"--dbuser={creds.Username}",
+                $"--dbpass={creds.Password}",
+                $"--dbhost={dbHostArg}"
+            ],
+            null,
+            cancel).ConfigureAwait(false);
         if (exit != 0) throw new InvalidOperationException("wp config create failed:\n" + output);
 
         // 5. wp core install with user-provided credentials
@@ -132,9 +158,20 @@ public sealed class WordPressSiteInstaller : ISiteInstaller
         };
 
         onMessage(new InstallerMessage { Kind = InstallerMessageKind.Info, Text = "Completing WordPress installation…" });
-        (exit, output) = await _wpCli.RunAsync(phpExe, site.Path,
-            "core install --url=" + site.Domain + " --title=\"" + wp.SiteTitle + "\" --admin_user=" + wp.AdminUser + " --admin_password=" + wp.AdminPassword + " --admin_email=" + wp.AdminEmail,
-            null, cancel).ConfigureAwait(false);
+        (exit, output) = await _wpCli.RunArgsAsync(
+            phpExe,
+            site.Path,
+            [
+                "core",
+                "install",
+                $"--url={site.Domain}",
+                $"--title={wp.SiteTitle}",
+                $"--admin_user={wp.AdminUser}",
+                $"--admin_password={wp.AdminPassword}",
+                $"--admin_email={wp.AdminEmail}"
+            ],
+            null,
+            cancel).ConfigureAwait(false);
         if (exit != 0) throw new InvalidOperationException("wp core install failed:\n" + output);
 
         onMessage(new InstallerMessage { Kind = InstallerMessageKind.Success, Text = "WordPress installed." });
@@ -190,9 +227,21 @@ public sealed class WordPressSiteInstaller : ISiteInstaller
             CopyDirectory(dir, Path.Combine(dest, Path.GetFileName(dir)));
     }
 
-    private string? ResolvePhpExe()
+    private string? ResolvePhpExe(string? preferredPhpVersionId)
     {
-        foreach (var pkg in _registry.List(PackageType.Php).OrderByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(preferredPhpVersionId))
+        {
+            var preferredId = PhpSeriesFallback.PreferInstalled(_registry, preferredPhpVersionId) ?? preferredPhpVersionId;
+            var preferredPkg = _registry.GetById(preferredId);
+            if (preferredPkg is not null)
+            {
+                var candidates = new[] { Path.Combine(preferredPkg.InstallPath, "php.exe"), Path.Combine(preferredPkg.InstallPath, "bin", "php.exe") };
+                var exe = candidates.FirstOrDefault(File.Exists);
+                if (exe is not null) return exe;
+            }
+        }
+
+        foreach (var pkg in _registry.List(PackageType.Php).OrderByDescending(p => p.Version, SemVerComparer.Instance))
         {
             var candidates = new[] { Path.Combine(pkg.InstallPath, "php.exe"), Path.Combine(pkg.InstallPath, "bin", "php.exe") };
             var exe = candidates.FirstOrDefault(File.Exists);

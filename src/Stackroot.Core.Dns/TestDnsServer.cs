@@ -23,6 +23,10 @@ public sealed class TestDnsServer : IAsyncDisposable
 
     private static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(2);
     private const int ReceiveBufferBytes = 1 << 20;
+    private const int DynamicBindRangeStart = 15000;
+    private const int DynamicBindRangeCount = 34000;
+    private const int DynamicBindPrimeStride = 797;
+    private const int DynamicBindMaxAttempts = 128;
 
     private const ushort FlagQr = 0x8000;
     private const ushort FlagAa = 0x0400;
@@ -51,6 +55,8 @@ public sealed class TestDnsServer : IAsyncDisposable
 
     public TestDnsServer(int listenPort = ListenPort)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(listenPort);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(listenPort, ushort.MaxValue);
         _listenPort = listenPort;
     }
 
@@ -80,10 +86,7 @@ public sealed class TestDnsServer : IAsyncDisposable
         try
         {
             DisposeSocket();
-            _client = new UdpClient(new IPEndPoint(IPAddress.Loopback, _listenPort));
-            UdpSocketHardening.Apply(_client.Client, ReceiveBufferBytes);
-            _tcpListener = new TcpListener(IPAddress.Loopback, _listenPort);
-            _tcpListener.Start();
+            BindSockets();
             _cts = new CancellationTokenSource();
             _receiveTask = ReceiveLoopAsync(_cts.Token);
             _tcpAcceptTask = AcceptTcpLoopAsync(_cts.Token);
@@ -135,6 +138,64 @@ public sealed class TestDnsServer : IAsyncDisposable
         }
 
         DisposeSocket();
+    }
+
+    private void BindSockets()
+    {
+        if (_listenPort > 0)
+        {
+            _client = new UdpClient(new IPEndPoint(IPAddress.Loopback, _listenPort));
+            UdpSocketHardening.Apply(_client.Client, ReceiveBufferBytes);
+            _tcpListener = new TcpListener(IPAddress.Loopback, _listenPort);
+            _tcpListener.Start();
+            return;
+        }
+
+        // Bind UDP and TCP atomically on the same port outside Windows' 49152..65535
+        // dynamic ephemeral range (where Hyper-V/WinNAT reserves 100-300 port contiguous
+        // exclusion blocks for TCP or UDP independently). A prime stride skips past any
+        // contiguous exclusion block in a single step without a probe-close-rebind TOCTOU window.
+        var startOffset = Random.Shared.Next(DynamicBindRangeCount);
+        SocketException? lastError = null;
+
+        for (var attempt = 0; attempt < DynamicBindMaxAttempts; attempt++)
+        {
+            var candidatePort = DynamicBindRangeStart
+                + (int)(((long)startOffset + (long)attempt * DynamicBindPrimeStride) % DynamicBindRangeCount);
+
+            UdpClient? udp = null;
+            TcpListener? tcp = null;
+            try
+            {
+                udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, candidatePort));
+                tcp = new TcpListener(IPAddress.Loopback, candidatePort);
+                tcp.Start();
+
+                UdpSocketHardening.Apply(udp.Client, ReceiveBufferBytes);
+                _client = udp;
+                _tcpListener = tcp;
+                return;
+            }
+            catch (SocketException ex)
+            {
+                lastError = ex;
+                udp?.Dispose();
+                if (tcp is not null)
+                {
+                    try
+                    {
+                        tcp.Stop();
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        throw new InvalidOperationException(
+            "Unable to bind a loopback port free on both UDP and TCP.",
+            lastError);
     }
 
     private void DisposeSocket()
@@ -230,6 +291,12 @@ public sealed class TestDnsServer : IAsyncDisposable
                 {
                     break;
                 }
+                catch (SocketException ex)
+                {
+                    LastError = ex.Message;
+                    await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
 
                 _ = ProcessTcpClientAsync(client, cancellationToken);
             }
@@ -243,12 +310,15 @@ public sealed class TestDnsServer : IAsyncDisposable
     private async Task ProcessTcpClientAsync(TcpClient client, CancellationToken cancellationToken)
     {
         using (client)
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var ioToken = timeoutCts.Token;
             try
             {
                 var stream = client.GetStream();
                 var lengthBuffer = new byte[2];
-                if (!await ReadExactAsync(stream, lengthBuffer, cancellationToken).ConfigureAwait(false))
+                if (!await ReadExactAsync(stream, lengthBuffer, ioToken).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -260,14 +330,14 @@ public sealed class TestDnsServer : IAsyncDisposable
                 }
 
                 var query = new byte[messageLength];
-                if (!await ReadExactAsync(stream, query, cancellationToken).ConfigureAwait(false))
+                if (!await ReadExactAsync(stream, query, ioToken).ConfigureAwait(false))
                 {
                     return;
                 }
 
                 var options = GetOptionsSnapshot();
                 var (response, disposition) = await TryResolveQueryAsync(
-                    query, options, _forwardCache, UpstreamProviderOverride, cancellationToken).ConfigureAwait(false);
+                    query, options, _forwardCache, UpstreamProviderOverride, ioToken).ConfigureAwait(false);
                 LogQuery("tcp", client.Client.RemoteEndPoint?.ToString(), query, disposition);
                 if (response is null)
                 {
@@ -487,6 +557,12 @@ public sealed class TestDnsServer : IAsyncDisposable
             return false;
         }
 
+        var headerFlags = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(2));
+        if ((headerFlags & FlagQr) != 0)
+        {
+            return false;
+        }
+
         var qdCount = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(4));
         if (qdCount != 1)
         {
@@ -495,8 +571,10 @@ public sealed class TestDnsServer : IAsyncDisposable
 
         questionOffset = 12;
         var offset = 12;
-        qname = ReadDomainName(query, ref offset);
-        if (offset + 4 > query.Length || string.IsNullOrWhiteSpace(qname))
+        if (!TryReadDomainName(query, ref offset, out qname)
+            || offset <= questionOffset
+            || offset + 4 > query.Length
+            || string.IsNullOrWhiteSpace(qname))
         {
             return false;
         }
@@ -547,6 +625,8 @@ public sealed class TestDnsServer : IAsyncDisposable
         var flags = authoritative ? BuildAuthoritativeFlags(query, rcode) : BuildRecursiveFlags(query, rcode);
         BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(2), flags);
         BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(6), answer.Length == 0 ? (ushort)0 : (ushort)1);
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(8), 0);
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(10), 0);
         query.Slice(questionOffset, questionLength).CopyTo(response.AsSpan(12));
         if (answer.Length > 0)
         {
@@ -636,41 +716,64 @@ public sealed class TestDnsServer : IAsyncDisposable
         return encoded;
     }
 
-    private static string ReadDomainName(ReadOnlySpan<byte> packet, ref int offset)
+    private static bool TryReadDomainName(ReadOnlySpan<byte> packet, ref int offset, out string domainName)
     {
+        domainName = string.Empty;
         var labels = new List<string>();
+        var cursor = offset;
+        var endAfterFirstPointer = -1;
         var jumps = 0;
+        var terminated = false;
 
-        while (offset < packet.Length && jumps < 8)
+        while (cursor < packet.Length && jumps <= 8)
         {
-            var length = packet[offset++];
+            var length = packet[cursor++];
             if (length == 0)
             {
+                terminated = true;
                 break;
             }
 
-            if ((length & 0xC0) == 0xC0)
+            var flagBits = length & 0xC0;
+            if (flagBits == 0xC0)
             {
-                if (offset >= packet.Length)
+                if (cursor >= packet.Length)
                 {
-                    break;
+                    return false;
                 }
 
-                var pointer = ((length & 0x3F) << 8) | packet[offset++];
-                offset = pointer;
+                var pointer = ((length & 0x3F) << 8) | packet[cursor++];
+                if (pointer >= packet.Length)
+                {
+                    return false;
+                }
+
+                if (endAfterFirstPointer < 0)
+                {
+                    endAfterFirstPointer = cursor;
+                }
+
+                cursor = pointer;
                 jumps++;
                 continue;
             }
 
-            if (offset + length > packet.Length)
+            if (flagBits != 0 || cursor + length > packet.Length)
             {
-                break;
+                return false;
             }
 
-            labels.Add(Encoding.ASCII.GetString(packet.Slice(offset, length)));
-            offset += length;
+            labels.Add(Encoding.ASCII.GetString(packet.Slice(cursor, length)));
+            cursor += length;
         }
 
-        return string.Join('.', labels);
+        if (!terminated)
+        {
+            return false;
+        }
+
+        offset = endAfterFirstPointer >= 0 ? endAfterFirstPointer : cursor;
+        domainName = string.Join('.', labels);
+        return true;
     }
 }

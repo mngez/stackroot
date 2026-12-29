@@ -10,6 +10,7 @@
                 Height="36"
                 Padding="0"
                 Style="{StaticResource StackrootIconButtonStyle}"
+                AutomationProperties.Name="{DynamicResource Loc.Downloads.Title}"
                 ToolTip="{DynamicResource Loc.Downloads.Title}"
                 Command="{Binding ToggleCommand}"
                 PreviewMouseLeftButtonDown="TrayButton_PreviewMouseLeftButtonDown">
@@ -63,6 +64,7 @@
                         <Button DockPanel.Dock="Right"
                                 VerticalAlignment="Center"
                                 Style="{StaticResource StackrootTrayHeaderIconButtonStyle}"
+                                AutomationProperties.Name="{DynamicResource Loc.Common.Close}"
                                 ToolTip="{DynamicResource Loc.Common.Close}"
                                 Command="{Binding CloseCommand}">
                             <TextBlock FontFamily="{StaticResource StackrootIconFont}"
